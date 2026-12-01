@@ -24,6 +24,14 @@ use crate::app_event::AppEvent;
 use crate::app_event_sender::AppEventSender;
 use crate::approval_events::ExecApprovalRequestEvent;
 
+#[path = "multi_ai_code_im_tool_events.rs"]
+mod tool_events;
+pub(crate) use tool_events::ToolEventContext;
+pub(crate) use tool_events::send_tool_output;
+pub(crate) use tool_events::send_tool_snapshot;
+pub(crate) use tool_events::tool_item_type;
+pub(crate) use tool_events::tool_output_chunks;
+
 #[derive(Clone, Debug)]
 struct BridgeConfig {
     host: String,
@@ -37,6 +45,9 @@ static BRIDGE_CONFIG: OnceLock<Option<BridgeConfig>> = OnceLock::new();
 // turn_error / control_result) is funneled through this so a single owner thread controls the
 // TCP stream, tracks per-message acks and reconnects + resends on a stale socket.
 static DATA_SENDER: OnceLock<Option<mpsc::Sender<DataMsg>>> = OnceLock::new();
+// Tool stdout must not grow the existing unbounded control/approval ingress.
+// A separate bounded lane lets the manager prioritize answers, approvals and acks.
+static TOOL_DATA_SENDER: OnceLock<mpsc::SyncSender<DataMsg>> = OnceLock::new();
 
 // If the host does not ack an assistant_text within this window we treat the data
 // socket as stale (e.g. half-open where write() keeps succeeding into a black
@@ -535,12 +546,46 @@ fn send_reliable_payload(payload: serde_json::Value, message_id: String) {
     let Some(sender) = data_sender() else {
         return;
     };
-    let _ = sender.send(DataMsg::Reliable {
-        priority: reliable_payload_priority(&payload),
+    let priority = reliable_payload_priority(&payload);
+    let message = DataMsg::Reliable {
+        priority,
         payload,
         message_id,
         admission: None,
-    });
+    };
+    if matches!(
+        priority,
+        ReliablePriority::ToolTelemetry | ReliablePriority::ToolLifecycle
+    ) {
+        if let Some(tool_sender) = TOOL_DATA_SENDER.get() {
+            enqueue_tool_message(sender, tool_sender, message, priority);
+        }
+    } else {
+        let _ = sender.send(message);
+    }
+}
+
+// Normal operation keeps lifecycle and deltas FIFO; only saturation lets a
+// snapshot bypass stdout. The helper takes explicit lanes for focused tests.
+fn enqueue_tool_message(
+    sender: &mpsc::Sender<DataMsg>,
+    tool_sender: &mpsc::SyncSender<DataMsg>,
+    message: DataMsg,
+    priority: ReliablePriority,
+) {
+    match tool_sender.try_send(message) {
+        Ok(()) => {
+            let _ = sender.send(DataMsg::ToolAvailable);
+        }
+        Err(mpsc::TrySendError::Full(message) | mpsc::TrySendError::Disconnected(message))
+            if priority == ReliablePriority::ToolLifecycle =>
+        {
+            // Preserve normal FIFO when healthy, but don't discard
+            // a terminal snapshot merely because stdout ingress is full.
+            let _ = sender.send(message);
+        }
+        Err(_) => {}
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -581,6 +626,8 @@ fn send_security_reliable_payload(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ReliablePriority {
+    ToolTelemetry,
+    ToolLifecycle,
     Normal,
     SecurityApproval,
 }
@@ -588,6 +635,8 @@ enum ReliablePriority {
 fn reliable_payload_priority(payload: &serde_json::Value) -> ReliablePriority {
     match payload.get("kind").and_then(serde_json::Value::as_str) {
         Some("approval_request" | "approval_resolved") => ReliablePriority::SecurityApproval,
+        Some("tool_output_delta") => ReliablePriority::ToolTelemetry,
+        Some("tool_started" | "tool_completed") => ReliablePriority::ToolLifecycle,
         _ => ReliablePriority::Normal,
     }
 }
@@ -685,6 +734,7 @@ fn next_message_id() -> String {
 }
 
 enum DataMsg {
+    ToolAvailable,
     Reliable {
         payload: serde_json::Value,
         message_id: String,
@@ -713,7 +763,7 @@ struct PendingReliableMessage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ReliableAdmission {
     Append,
-    ReplaceNormal(usize),
+    Replace(usize),
     Reject,
 }
 
@@ -724,11 +774,31 @@ fn reliable_message_admission(
     if pending.len() < MAX_PENDING {
         return ReliableAdmission::Append;
     }
+    // Tool output can be verbose. Shed telemetry before assistant replies and
+    // never let an incoming tool event evict an answer or a security approval.
+    if let Some(index) = pending
+        .iter()
+        .position(|item| item.priority == ReliablePriority::ToolTelemetry)
+    {
+        return ReliableAdmission::Replace(index);
+    }
+    if incoming == ReliablePriority::ToolTelemetry {
+        return ReliableAdmission::Reject;
+    }
+    if let Some(index) = pending
+        .iter()
+        .position(|item| item.priority == ReliablePriority::ToolLifecycle)
+    {
+        return ReliableAdmission::Replace(index);
+    }
+    if incoming == ReliablePriority::ToolLifecycle {
+        return ReliableAdmission::Reject;
+    }
     if let Some(index) = pending
         .iter()
         .position(|item| item.priority == ReliablePriority::Normal)
     {
-        return ReliableAdmission::ReplaceNormal(index);
+        return ReliableAdmission::Replace(index);
     }
     // Never silently evict a security approval with another event. If every
     // slot is already security-critical, retain the existing requests and make
@@ -757,8 +827,10 @@ fn data_sender() -> Option<&'static mpsc::Sender<DataMsg>> {
                 .and_then(|item| item.as_ref())
                 .cloned()?;
             let (tx, rx) = mpsc::channel::<DataMsg>();
+            let (tool_tx, tool_rx) = mpsc::sync_channel::<DataMsg>(MAX_PENDING);
+            let _ = TOOL_DATA_SENDER.set(tool_tx);
             let tx_for_manager = tx.clone();
-            thread::spawn(move || run_data_manager(config, rx, tx_for_manager));
+            thread::spawn(move || run_data_manager(config, rx, tool_rx, tx_for_manager));
             Some(tx)
         })
         .as_ref()
@@ -768,13 +840,29 @@ fn data_sender() -> Option<&'static mpsc::Sender<DataMsg>> {
 // the pending queue, so there is no lock held across blocking I/O. Acks and
 // peer-close events arrive as messages from the reader sub-thread, keeping the
 // state machine sequential and race-free.
-fn run_data_manager(config: BridgeConfig, rx: mpsc::Receiver<DataMsg>, tx: mpsc::Sender<DataMsg>) {
+fn run_data_manager(
+    config: BridgeConfig,
+    rx: mpsc::Receiver<DataMsg>,
+    tool_rx: mpsc::Receiver<DataMsg>,
+    tx: mpsc::Sender<DataMsg>,
+) {
     let mut stream: Option<TcpStream> = None;
     let mut generation: u64 = 0;
     let mut pending: VecDeque<PendingReliableMessage> = VecDeque::new();
+    let mut last_watchdog = Instant::now();
 
     loop {
-        match rx.recv_timeout(WATCHDOG_TICK) {
+        // Drain control/ack work before telemetry; wake notices are bounded by
+        // successful bounded-lane admissions, not by attempted stdout writes.
+        let incoming = if let Ok(event) = rx.try_recv() {
+            Ok(event)
+        } else if let Ok(event) = tool_rx.try_recv() {
+            Ok(event)
+        } else {
+            rx.recv_timeout(WATCHDOG_TICK)
+        };
+        match incoming {
+            Ok(DataMsg::ToolAvailable) => {}
             Ok(DataMsg::Reliable {
                 mut payload,
                 message_id,
@@ -786,34 +874,37 @@ fn run_data_manager(config: BridgeConfig, rx: mpsc::Receiver<DataMsg>, tx: mpsc:
                 let line = format!("{payload}\n");
                 let admission_plan = reliable_message_admission(&pending, priority);
                 if admission_plan == ReliableAdmission::Reject {
-                    tracing::error!(
-                        %message_id,
-                        ?priority,
-                        "remote IM reliable queue is saturated with security approvals; refusing to evict an approval event"
-                    );
+                    if matches!(
+                        priority,
+                        ReliablePriority::ToolTelemetry | ReliablePriority::ToolLifecycle
+                    ) {
+                        tracing::debug!(%message_id, "remote IM tool telemetry queue is full; preserving replies and approvals");
+                    } else {
+                        tracing::error!(
+                            %message_id,
+                            ?priority,
+                            "remote IM reliable queue is saturated with security approvals; refusing to evict an approval event"
+                        );
+                    }
                     confirm_reliable_admission(admission, /*accepted*/ false);
-                    continue;
+                } else if confirm_reliable_admission(admission, /*accepted*/ true) {
+                    // Confirm security admission before mutating the queue. A
+                    // timed-out approval caller must prevent late delivery.
+                    if let ReliableAdmission::Replace(index) = admission_plan {
+                        pending.remove(index);
+                    }
+                    pending.push_back(PendingReliableMessage {
+                        message_id,
+                        line: line.clone(),
+                        sent_at: Instant::now(),
+                        priority,
+                    });
+                    write_line(&config, &mut stream, &mut generation, &tx, &pending, &line);
                 }
-                // Confirm synchronous security admission before mutating the
-                // queue or writing to the host. If the caller timed out and
-                // already canceled fail-closed, this send fails and prevents a
-                // stale approval notification from being delivered later.
-                if !confirm_reliable_admission(admission, /*accepted*/ true) {
-                    continue;
-                }
-                if let ReliableAdmission::ReplaceNormal(index) = admission_plan {
-                    pending.remove(index);
-                }
-                pending.push_back(PendingReliableMessage {
-                    message_id,
-                    line: line.clone(),
-                    sent_at: Instant::now(),
-                    priority,
-                });
-                write_line(&config, &mut stream, &mut generation, &tx, &line);
+                // Even rejected telemetry must reach the watchdog below.
             }
             Ok(DataMsg::ControlResult { line }) => {
-                write_line(&config, &mut stream, &mut generation, &tx, &line);
+                write_line(&config, &mut stream, &mut generation, &tx, &pending, &line);
             }
             Ok(DataMsg::Ack { message_id }) => {
                 if let Some(pos) = pending
@@ -830,29 +921,32 @@ fn run_data_manager(config: BridgeConfig, rx: mpsc::Receiver<DataMsg>, tx: mpsc:
                     let _ = old.shutdown(Shutdown::Both);
                 }
             }
-            Err(RecvTimeoutError::Timeout) => {
-                let stale = pending
-                    .front()
-                    .is_some_and(|item| item.sent_at.elapsed() >= ACK_TIMEOUT);
-                if stale {
-                    if let Some(old) = stream.take() {
-                        let _ = old.shutdown(Shutdown::Both);
-                    }
-                    let resend: Vec<String> = pending
-                        .iter()
-                        .take(MAX_RESEND)
-                        .map(|item| item.line.clone())
-                        .collect();
-                    let now = Instant::now();
-                    for line in &resend {
-                        write_line(&config, &mut stream, &mut generation, &tx, line);
-                    }
-                    for item in pending.iter_mut().take(MAX_RESEND) {
-                        item.sent_at = now;
-                    }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+        // Continuous stdout must not starve the stale-socket watchdog.
+        if last_watchdog.elapsed() >= WATCHDOG_TICK {
+            last_watchdog = Instant::now();
+            let stale = pending
+                .front()
+                .is_some_and(|item| item.sent_at.elapsed() >= ACK_TIMEOUT);
+            if stale {
+                if let Some(old) = stream.take() {
+                    let _ = old.shutdown(Shutdown::Both);
+                }
+                let resend: Vec<String> = pending
+                    .iter()
+                    .take(MAX_RESEND)
+                    .map(|item| item.line.clone())
+                    .collect();
+                let now = Instant::now();
+                for line in &resend {
+                    write_line(&config, &mut stream, &mut generation, &tx, &pending, line);
+                }
+                for item in pending.iter_mut().take(MAX_RESEND) {
+                    item.sent_at = now;
                 }
             }
-            Err(RecvTimeoutError::Disconnected) => break,
         }
     }
 }
@@ -862,6 +956,7 @@ fn write_line(
     stream: &mut Option<TcpStream>,
     generation: &mut u64,
     tx: &mpsc::Sender<DataMsg>,
+    pending: &VecDeque<PendingReliableMessage>,
     line: &str,
 ) {
     if stream.is_none() {
@@ -870,6 +965,7 @@ fn write_line(
             // reliable events are preserved for resend.
             return;
         };
+        let _ = new_stream.set_write_timeout(Some(ACK_TIMEOUT));
         *generation += 1;
         let current_gen = *generation;
         if let Ok(reader_stream) = new_stream.try_clone() {
@@ -878,6 +974,21 @@ fn write_line(
             thread::spawn(move || run_data_reader(reader_stream, token, current_gen, tx_reader));
         }
         *stream = Some(new_stream);
+        // Reconnect replays older unacked events before newer ones. In particular,
+        // a completed tool snapshot must not overtake its earlier output chunks.
+        if let Some(writer) = stream.as_mut() {
+            for item in pending {
+                if writer.write_all(item.line.as_bytes()).is_err() {
+                    if let Some(old) = stream.take() {
+                        let _ = old.shutdown(Shutdown::Both);
+                    }
+                    return;
+                }
+            }
+        }
+        if pending.iter().any(|item| item.line == line) {
+            return;
+        }
     }
     if let Some(writer) = stream.as_mut()
         && writer.write_all(line.as_bytes()).is_err()
@@ -1161,12 +1272,12 @@ mod tests {
             .collect::<VecDeque<_>>();
         assert!(matches!(
             reliable_message_admission(&normal_queue, ReliablePriority::SecurityApproval),
-            ReliableAdmission::ReplaceNormal(0)
+            ReliableAdmission::Replace(0)
         ));
         normal_queue[0].priority = ReliablePriority::SecurityApproval;
         assert!(matches!(
             reliable_message_admission(&normal_queue, ReliablePriority::SecurityApproval),
-            ReliableAdmission::ReplaceNormal(1)
+            ReliableAdmission::Replace(1)
         ));
 
         let approval_queue = (0..MAX_PENDING)
@@ -1179,6 +1290,133 @@ mod tests {
         assert_eq!(
             reliable_message_admission(&approval_queue, ReliablePriority::Normal),
             ReliableAdmission::Reject
+        );
+    }
+
+    #[test]
+    fn tool_telemetry_never_evicts_answers_or_approvals() {
+        let mut queue = (0..MAX_PENDING)
+            .map(|index| pending_message(ReliablePriority::Normal, index))
+            .collect::<VecDeque<_>>();
+        assert_eq!(
+            reliable_message_admission(&queue, ReliablePriority::ToolTelemetry),
+            ReliableAdmission::Reject
+        );
+        assert_eq!(
+            reliable_message_admission(&queue, ReliablePriority::ToolLifecycle),
+            ReliableAdmission::Reject
+        );
+        queue[0].priority = ReliablePriority::SecurityApproval;
+        queue[5].priority = ReliablePriority::ToolTelemetry;
+        for incoming in [
+            ReliablePriority::Normal,
+            ReliablePriority::SecurityApproval,
+            ReliablePriority::ToolTelemetry,
+            ReliablePriority::ToolLifecycle,
+        ] {
+            assert_eq!(
+                reliable_message_admission(&queue, incoming),
+                ReliableAdmission::Replace(5)
+            );
+        }
+        queue[5].priority = ReliablePriority::ToolLifecycle;
+        assert_eq!(
+            reliable_message_admission(&queue, ReliablePriority::ToolTelemetry),
+            ReliableAdmission::Reject
+        );
+        assert_eq!(
+            reliable_message_admission(&queue, ReliablePriority::Normal),
+            ReliableAdmission::Replace(5)
+        );
+    }
+
+    #[test]
+    fn bounded_tool_ingress_keeps_fifo_and_preserves_completion_when_full() {
+        let (normal_tx, normal_rx) = mpsc::channel();
+        let (tool_tx, tool_rx) = mpsc::sync_channel(1);
+        let message = |kind: &str| DataMsg::Reliable {
+            payload: json!({"kind": kind}),
+            message_id: kind.to_string(),
+            priority: reliable_payload_priority(&json!({"kind": kind})),
+            admission: None,
+        };
+        enqueue_tool_message(
+            &normal_tx,
+            &tool_tx,
+            message("tool_started"),
+            ReliablePriority::ToolLifecycle,
+        );
+        assert!(matches!(normal_rx.try_recv(), Ok(DataMsg::ToolAvailable)));
+        enqueue_tool_message(
+            &normal_tx,
+            &tool_tx,
+            message("tool_output_delta"),
+            ReliablePriority::ToolTelemetry,
+        );
+        assert!(
+            normal_rx.try_recv().is_err(),
+            "full output lane must not flood normal ingress"
+        );
+        enqueue_tool_message(
+            &normal_tx,
+            &tool_tx,
+            message("tool_completed"),
+            ReliablePriority::ToolLifecycle,
+        );
+        assert!(
+            matches!(normal_rx.try_recv(), Ok(DataMsg::Reliable { payload, .. }) if payload["kind"] == "tool_completed")
+        );
+        assert!(
+            matches!(tool_rx.try_recv(), Ok(DataMsg::Reliable { payload, .. }) if payload["kind"] == "tool_started")
+        );
+        enqueue_tool_message(
+            &normal_tx,
+            &tool_tx,
+            message("tool_output_delta"),
+            ReliablePriority::ToolTelemetry,
+        );
+        assert!(matches!(normal_rx.try_recv(), Ok(DataMsg::ToolAvailable)));
+        assert!(
+            matches!(tool_rx.try_recv(), Ok(DataMsg::Reliable { payload, .. }) if payload["kind"] == "tool_output_delta")
+        );
+    }
+
+    #[test]
+    fn reconnect_replays_pending_before_a_new_control_result() {
+        // Test a real replacement TCP stream without changing global bridge state.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let receiver = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            BufReader::new(stream)
+                .lines()
+                .take(3)
+                .map(Result::unwrap)
+                .collect::<Vec<_>>()
+        });
+        let config = BridgeConfig {
+            host: "127.0.0.1".to_string(),
+            port,
+            token: "test".to_string(),
+        };
+        let mut pending = VecDeque::new();
+        for line in ["old-start\n", "old-output\n"] {
+            pending.push_back(PendingReliableMessage {
+                message_id: line.to_string(),
+                line: line.to_string(),
+                sent_at: Instant::now(),
+                priority: ReliablePriority::ToolTelemetry,
+            });
+        }
+        let (tx, _rx) = mpsc::channel();
+        let mut stream = None;
+        write_line(&config, &mut stream, &mut 0, &tx, &pending, "new-control\n");
+        assert_eq!(
+            receiver.join().unwrap(),
+            vec!["old-start", "old-output", "new-control"]
         );
     }
 

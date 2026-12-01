@@ -239,10 +239,45 @@ impl ChatWidget {
                 self.on_terminal_interaction(notification.process_id, notification.stdin)
             }
             ServerNotification::CommandExecutionOutputDelta(notification) => {
+                self.forward_remote_im_tool_output(
+                    (
+                        &notification.thread_id,
+                        &notification.turn_id,
+                        &notification.item_id,
+                    ),
+                    "commandExecution",
+                    &notification.delta,
+                    false,
+                    from_replay,
+                );
                 self.on_exec_command_output_delta(&notification.item_id, &notification.delta);
             }
             ServerNotification::FileChangeOutputDelta(notification) => {
+                self.forward_remote_im_tool_output(
+                    (
+                        &notification.thread_id,
+                        &notification.turn_id,
+                        &notification.item_id,
+                    ),
+                    "fileChange",
+                    &notification.delta,
+                    false,
+                    from_replay,
+                );
                 self.on_patch_apply_output_delta(notification.item_id, notification.delta);
+            }
+            ServerNotification::McpToolCallProgress(notification) => {
+                self.forward_remote_im_tool_output(
+                    (
+                        &notification.thread_id,
+                        &notification.turn_id,
+                        &notification.item_id,
+                    ),
+                    "mcpToolCall",
+                    &notification.message,
+                    true,
+                    from_replay,
+                );
             }
             ServerNotification::TurnDiffUpdated(notification) => {
                 self.on_turn_diff(notification.diff)
@@ -488,7 +523,6 @@ impl ChatWidget {
             | ServerNotification::ProcessExited(_)
             | ServerNotification::McpServerEventStream(_)
             | ServerNotification::FileChangePatchUpdated(_)
-            | ServerNotification::McpToolCallProgress(_)
             | ServerNotification::AppListUpdated(_)
             | ServerNotification::EnvironmentConnected(_)
             | ServerNotification::EnvironmentDisconnected(_)
@@ -795,6 +829,13 @@ impl ChatWidget {
         notification: ItemStartedNotification,
         replay_kind: Option<ReplayKind>,
     ) {
+        self.forward_remote_im_tool_snapshot(
+            &notification.thread_id,
+            &notification.turn_id,
+            &notification.item.payload,
+            false,
+            replay_kind.is_some(),
+        );
         let reports_tool_activity = matches!(
             &notification.item.payload,
             ThreadItemPayload::CommandExecution { .. }
@@ -937,6 +978,13 @@ impl ChatWidget {
         notification: ItemCompletedNotification,
         replay_kind: Option<ReplayKind>,
     ) {
+        self.forward_remote_im_tool_snapshot(
+            &notification.thread_id,
+            &notification.turn_id,
+            &notification.item.payload,
+            true,
+            replay_kind.is_some(),
+        );
         let reports_tool_activity = matches!(
             &notification.item.payload,
             ThreadItemPayload::CommandExecution { .. }

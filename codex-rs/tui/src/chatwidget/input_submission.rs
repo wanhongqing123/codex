@@ -127,6 +127,8 @@ impl ChatWidget {
             self.remote_im_turn_routes.remove(&oldest_turn_id);
             self.remote_im_forwarded_items
                 .retain(|(id, _)| id != &oldest_turn_id);
+            self.remote_im_tool_calls
+                .retain(|(id, _), _| id != &oldest_turn_id);
         }
         self.remote_im_turn_route_order.push_back(turn_id.clone());
         self.remote_im_turn_routes.insert(turn_id, route);
@@ -135,6 +137,7 @@ impl ChatWidget {
     pub(super) fn finish_remote_im_turn_route(&mut self, turn_id: &str) {
         self.remote_im_forwarded_items
             .retain(|(id, _)| id != turn_id);
+        self.remote_im_tool_calls.retain(|(id, _), _| id != turn_id);
         if self.remote_im_turn_routes.remove(turn_id).is_some()
             && let Some(index) = self
                 .remote_im_turn_route_order

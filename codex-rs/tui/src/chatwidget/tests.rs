@@ -285,6 +285,8 @@ mod reasoning_status_tests;
 mod remote_im_async_question;
 #[path = "tests/remote_im_route_lifecycle_tests.rs"]
 mod remote_im_route_lifecycle;
+#[path = "tests/remote_im_tool_events.rs"]
+mod remote_im_tool_events;
 #[path = "tests/replay_render_tests.rs"]
 mod replay_render_tests;
 mod review_mode;

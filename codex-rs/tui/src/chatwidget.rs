@@ -348,6 +348,7 @@ mod luna_reserve_return;
 mod security_setup;
 pub(crate) use backend_banners::AutomaticModelSwitchReason;
 mod protocol;
+mod remote_im_tools;
 pub(crate) use protocol::final_agent_message;
 pub(crate) use protocol::needs_agent_message;
 mod protocol_requests;
@@ -663,6 +664,8 @@ pub(crate) struct ChatWidget {
     remote_im_active_task_id: Option<String>,
     remote_im_turn_routes: HashMap<String, RemoteImTurnRoute>,
     remote_im_forwarded_items: std::collections::HashSet<(String, String)>,
+    // Per-turn lifecycle/sequence state is cleared together with its forwarding route.
+    remote_im_tool_calls: HashMap<(String, String), remote_im_tools::ToolCallState>,
     remote_im_turn_route_order: VecDeque<String>,
     remote_im_pending_exec_approvals: HashMap<String, RemoteImPendingExecApproval>,
     // Stream lifecycle controller for proposed plan output.
