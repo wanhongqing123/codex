@@ -36,6 +36,7 @@ async fn authoritative_commentary_survives_empty_stream_and_keeps_surrounding_hi
                 AppEvent::InsertHistoryCell(cell) => app.insert_history_cell(&mut tui, cell),
                 AppEvent::ConsolidateAgentMessage {
                     message_id,
+                    emitted_cells,
                     phase,
                     interrupted_item,
                     source,
@@ -45,8 +46,8 @@ async fn authoritative_commentary_survives_empty_stream_and_keeps_surrounding_hi
                     scrollback_reflow,
                     deferred_history_cell,
                 } => {
-                    // Match the production event boundary, including upstream phase
-                    // and interruption metadata on the consolidated source cell.
+                    // Match the production boundary, including controller fragment limits,
+                    // host correlation, phase and interruption metadata on the source cell.
                     let mut cell = history_cell::AgentMarkdownCell::new_with_inline_visualizations(
                         source,
                         &cwd,
@@ -59,6 +60,7 @@ async fn authoritative_commentary_survives_empty_stream_and_keeps_surrounding_hi
                         &mut tui,
                         message_id,
                         cell,
+                        emitted_cells,
                         scrollback_reflow,
                         deferred_history_cell,
                     )?;

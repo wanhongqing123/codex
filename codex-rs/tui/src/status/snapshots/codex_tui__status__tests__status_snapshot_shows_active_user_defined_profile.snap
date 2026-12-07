@@ -1,18 +1,15 @@
 ---
 source: tui/src/status/tests.rs
-assertion_line: 767
 expression: sanitized
 ---
-/status
-
-  >_ OpenAI Codex (v0.172.0+multi-ai.3d86e43b07)
+  >_ OpenAI Codex (v0.174.0+multi-ai.2d42293d1d)
 
   Visit https://chatgpt.com/settings/usage for up-to-date
   information on rate limits and credits
 
   Model:           gpt-5.1-codex-max (reasoning none, summaries auto)
   Directory:       [[workspace]]
-  Permissions:     Profile locked (read-only, Ask for approval)
+  Permissions:     Profile locked (Ask for approval)
   Agents.md:       <none>
 
   Token usage:     0 total  (0 input + 0 output)
