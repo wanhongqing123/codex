@@ -41,7 +41,7 @@ final class ProbeModel: ObservableObject {
     private var threadID = ""
     /// Product identity for this embedding. It replaces the default Codex originator and
     /// User-Agent, and switches off the Codex-only negotiation headers on provider requests.
-    private let agentIdentity = "maichat_agent"
+    private let agentIdentity = "maichat"
     private let agentVersion = "0.1.0"
 
     func run() async {

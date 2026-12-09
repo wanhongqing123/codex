@@ -19,7 +19,7 @@
 | Android ARM64，API 28 | `.so` | 编译链接、导出符号、16 KiB ELF LOAD 对齐；未做 Android 真机运行 |
 
 当前 iOS App **只保留经 Codex 动态库发出的会话请求**。早期独立 URLSession 对照实现
-已经移除。2026-12-09 的复测中，测试 App 以自有客户端身份（`maichat_agent`）发请求并关闭
+已经移除。2026-12-09 的复测中，测试 App 以自有客户端身份（`maichat`）发请求并关闭
 `x-codex-*` 协商头后，两轮真实对话与上下文复述通过，
 `codex_byok_restricted_by_api_credit_promo` 不再出现。该服务端组织策略错误与编译失败、
 TLS 错误分别记录，不能混作同一种问题；对照实验见「客户端身份与请求头」。
