@@ -76,6 +76,8 @@ You can also use Codex with an API key, but this requires [additional setup](htt
 - [**Codex Documentation**](https://developers.openai.com/codex)
 - [**Contributing**](./docs/contributing.md)
 - [**Installing & building**](./docs/install.md)
+- [**Native libraries & iOS device testing（中文）**](./docs/native-library-build.md)
+- [**iOS test App code walkthrough（中文）**](./docs/ios-native-test-app.md)
 - [**Open source fund**](./docs/open-source-fund.md)
 
 This repository is licensed under the [Apache-2.0 License](LICENSE).

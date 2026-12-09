@@ -4604,6 +4604,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "codex-native-library-probe"
+version = "0.0.0"
+dependencies = [
+ "codex-app-server",
+ "codex-arg0",
+ "codex-protocol",
+ "openssl-sys",
+ "tokio",
+]
+
+[[package]]
 name = "codex-network-policy-types"
 version = "0.0.0"
 dependencies = [

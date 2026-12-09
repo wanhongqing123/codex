@@ -97,6 +97,7 @@ members = [
     "model-provider-info",
     "mxc-sandbox",
     "models-manager",
+    "native-library-probe",
     "network-policy-types",
     "network-proxy",
     "ollama",
