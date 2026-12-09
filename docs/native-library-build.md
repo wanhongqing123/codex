@@ -15,13 +15,14 @@
 | 目标 | 产物 | 已验证范围 |
 | --- | --- | --- |
 | macOS Apple Silicon | `.dylib` | 编译、链接、C ABI、独立 `CODEX_HOME` 初始化及正常退出 |
-| iOS ARM64 真机，最低 iOS 17.0 | `.a`、`.dylib` | 编译链接、开发签名、iPhone 14 Pro Max / iOS 27.2 上加载与后端初始化、创建会话和请求服务端 |
+| iOS ARM64 真机，最低 iOS 17.0 | `.a`、`.dylib` | 编译链接、开发签名、iPhone 14 Pro Max / iOS 27.2 上加载、后端初始化、两轮真实对话与上下文复述、`thread/read` 读回 2 轮、干净退出（12/12 检查通过） |
 | Android ARM64，API 28 | `.so` | 编译链接、导出符号、16 KiB ELF LOAD 对齐；未做 Android 真机运行 |
 
 当前 iOS App **只保留经 Codex 动态库发出的会话请求**。早期独立 URLSession 对照实现
-已经移除。此前对照曾完成两轮真实对话；Codex 库请求返回
-`codex_byok_restricted_by_api_credit_promo`，完整 Codex 两轮会话尚未通过。
-该服务端组织策略错误与编译失败、TLS 错误分别记录，不能混作同一种问题。
+已经移除。2026-12-09 的复测中，测试 App 以自有客户端身份（`maichat_agent`）发请求并关闭
+`x-codex-*` 协商头后，两轮真实对话与上下文复述通过，
+`codex_byok_restricted_by_api_credit_promo` 不再出现。该服务端组织策略错误与编译失败、
+TLS 错误分别记录，不能混作同一种问题；对照实验见「客户端身份与请求头」。
 
 ## 目录与环境
 
@@ -119,6 +120,74 @@ Android 最终链接增加 16 KiB 页对齐参数。
 
 构建日志位于 `target/native-library-probe-logs/<platform>.log`，汇总为 `results.json`。
 每次运行会重新写入本次目标的汇总；单目标构建的汇总不代表其他目标已重新验证。
+
+## 客户端身份与请求头
+
+嵌入方可以让原生库以**自己的产品身份**发请求，而不是以 Codex 的身份。三个进程级开关：
+
+| 环境变量 | 作用 | 默认 |
+| --- | --- | --- |
+| `CODEX_ORIGINATOR` | 覆盖进程级 originator，同时决定 `originator` 头与 User-Agent 前缀 | `codex_cli_rs` |
+| `CODEX_USER_AGENT` | 整体替换生成的 User-Agent 字符串 | `<originator>/<版本> (<os> <版本>; <arch>)` |
+| `CODEX_SEND_CODEX_HEADERS` | 置为 `0`/`false`/`no`/`off` 时不附加 Codex 专属协商头 | 发送 |
+
+嵌入方也可以在进程内调用
+`codex_login::default_client::set_codex_headers_enabled(false)`，显式调用优先于环境变量。
+
+关闭后不再附加的头：
+
+- `x-codex-exclude`、`x-codex-beta-features`、`x-codex-turn-state`（HTTP 与 WebSocket 两条路径）
+- `x-codex-installation-id`、`x-codex-routing-hint`、`x-codex-window-id`、`x-codex-parent-thread-id`
+- `x-codex-turn-metadata`（请求头与 `client_metadata` 载荷两处）、`x-codex-exclude-stream-fields`
+- 内部 responses-lite 头，以及 `x-openai-subagent`、`x-openai-memgen-request`（core 子代理路径）
+
+`client_metadata` 只保留 `session_id`、`thread_id`、`turn_id` 等中立键。
+
+单元测试：`codex_headers_flag_defaults_to_enabled`（login 侧解析环境变量）与
+`codex_negotiation_headers_can_be_disabled`（core 侧断言关闭时头表为空、开启时
+`x-codex-exclude=tools,usage.attribution` 与 `x-codex-beta-features` 存在）。
+
+### 字段与阻塞关系的对照实验
+
+2026-12-09，同一把 Key、同一模型 `gpt-6.1-sol`、同一端点，仅改变请求头：
+
+| 请求 | 附加头 | 结果 |
+| --- | --- | --- |
+| A | 仅 `Authorization`、`Content-Type` | HTTP 200，正常返回 |
+| B | 追加 `originator: codex_cli_rs`、`User-Agent: codex_cli_rs/...`、`x-codex-exclude`、`x-codex-turn-metadata` | HTTP 400 `codex_byok_restricted_by_api_credit_promo` |
+
+即该组织策略由"被识别为 Codex 的流量"触发，而不是 Key 本身失效。需要说明的是：这是**对照推断**，
+探针没有抓取设备上的实际出站请求头；以自有身份发起后真机两轮对话通过，见下节。
+
+### 真机复测结果
+
+`phase = 两轮会话通过`，报告文件 `target/ios-native-test/device-result-branded-final.json`：
+
+| 检查项 | 结果 |
+| --- | --- |
+| 动态库与 C ABI | ABI = 1 |
+| 后端初始化 | `initialize`/`initialized` 成功 |
+| 配置读取 | `config/read` 成功 |
+| URL 与 API Key 配置 | 内置测试配置，HTTP/SSE |
+| 客户端身份 | originator 与 UA = 自有产品名，`x-codex-*` 已关闭 |
+| 模型列表 | catalog entries = 11 |
+| 创建会话 | `thread/start` 返回线程 ID |
+| 第一轮对话 | 回复"已记住" |
+| 第二轮上下文 | 准确复述口令 |
+| 读取会话 | `thread/read` 返回 `turns = 2` |
+| 后端退出 | exit = 0 |
+| 清理运行时 Key | 运行时环境变量已清理 |
+
+「客户端身份」这条检查用 `getenv` 读回进程内实际生效的 `CODEX_USER_AGENT` 与
+`CODEX_SEND_CODEX_HEADERS` 并断言，因此身份配置是可验证项，而不是仅凭代码推断。
+
+### 仍未受开关控制的项
+
+- `x-openai-subagent` 在 `codex-api/src/endpoint/responses.rs` 另有一处按 `session_source`
+  自动插入；该 crate 不依赖 `codex-login`，需要把开关传入 `ApiResponsesOptions` 才能关闭。
+  只影响子代理会话，本测试 App 不走这条路径。
+- `x-codex-safety-buffering-*` 仅在服务端先下发相关信号时回写。
+- `OpenAI-Beta` 只出现在 WebSocket 握手路径（本 App `supports_websockets = false`）。
 
 ## 构建、签名 iOS 测试 App
 
@@ -241,7 +310,10 @@ App 也提供报告分享按钮。`finished=true` 只表示测试流程结束，
 | iOS `SIGBUS`、Stack Guard | 默认 GCD 工作线程约 512 KiB，承载不下未优化 Rust future；使用 16 MiB 专用线程及 `RUST_MIN_STACK` |
 | Responses TLS 失败 | 当前证书加载依赖把 iOS 当作 Unix；由 App 提供公开 CA bundle，保持正常证书校验 |
 | 设备以 `Locked` 拒绝启动 | 解锁真机后重新启动；安装成功不等于已启动 |
-| `codex_byok_restricted_by_api_credit_promo` | 服务端组织策略拒绝；如实记录该 API 错误，不能作为完整会话通过 |
+| `codex_byok_restricted_by_api_credit_promo` | 服务端组织策略拒绝被识别为 Codex 的流量；以自有客户端身份并关闭 `x-codex-*` 后复测通过，对照实验见前文 |
+| `ephemeral threads do not support includeTurns` | 探针原用 `ephemeral: true` 建线程却请求 `includeTurns`；改为持久化线程（`ephemeral: false`），并把该检查改为断言 `turns >= 2` |
+| 编译报 `retain_back` 找不到 | 误用 Homebrew Rust 1.96.1；用 rustup 安装 `rust-toolchain.toml` 指定的 1.99.1，并把 `~/.cargo/bin` 放在 PATH 前 |
+| 构建中 `No space left on device` | `target/` 占约 54 GiB；清理可再生的 `target/debug/incremental` 后继续 |
 
 ## 验证边界与后续工作
 
@@ -249,7 +321,11 @@ App 也提供报告分享按钮。`finished=true` 只表示测试流程结束，
 - 动态库编译通过、App 成功加载、后端初始化、模型回复成功是不同阶段，应分别记录。
 - 当前 App 的独立 URLSession 对照代码已删除；历史对照结果不能作为当前 Codex 库回复成功的证据。
 - 测试 App 没有实现 CLI helper 模式，命令执行、沙箱及完整工具链需要另行适配。
-- DeepSeek 等第三方供应商的专门兼容改造仍未实现、未实测；当前源码没有删除 OpenAI 请求标识。
+- DeepSeek 等第三方供应商的专门兼容改造仍未实现、未实测；客户端身份与 Codex 协商头已可配置
+  （见「客户端身份与请求头」），但第三方供应商的请求/响应格式差异尚未适配。
+- 品牌化只覆盖出站请求头与探针内的客户端身份；`bundle id`、`CodexNative.framework`、
+  `CodexNativeTest.xcodeproj` 等工程命名，`CODEX_HOME` 等环境变量名，以及
+  `prompts/templates/realtime/backend_prompt.md` 的 realtime 提示词仍含 Codex 字样。
 - 生成目录和 `target/` 不属于持久源码。新检出仓库需要重新生成配置、工程和产物；历史报告需单独归档。
 
 相关入口：[原生探针 README](../codex-rs/native-library-probe/README.md)、

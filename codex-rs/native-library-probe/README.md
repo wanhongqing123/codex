@@ -61,6 +61,24 @@ helper executables or provide an in-memory GUI event API. Native linking alone
 does not prove that filesystem, shell, sandbox, credential, or MCP operations
 work on a mobile OS. No model calls are required for the build experiment.
 
+## Client identity
+
+An embedding app can report its own product identity instead of the Codex one.
+The probe sets these before starting the backend:
+
+| Variable | Effect | Default |
+| --- | --- | --- |
+| `CODEX_ORIGINATOR` | Process originator, also the User-Agent prefix | `codex_cli_rs` |
+| `CODEX_USER_AGENT` | Replaces the generated User-Agent entirely | `<originator>/<version> (<os>; <arch>)` |
+| `CODEX_SEND_CODEX_HEADERS` | `0`/`false`/`no`/`off` omits the `x-codex-*` negotiation headers and the turn-metadata payload | send them |
+
+In-process embedders can call
+`codex_login::default_client::set_codex_headers_enabled(false)` instead; an explicit
+call wins over the environment variable. Codex-only headers that remain outside this
+switch (`x-openai-subagent` in the subagent path, server-driven
+`x-codex-safety-buffering-*`, WebSocket-only `OpenAI-Beta`) are listed in
+[the Chinese build notes](../../docs/native-library-build.md#客户端身份与请求头).
+
 ## Verified results (2026-12-09)
 
 Built on an ARM64 Mac with Rust 1.99.1, Xcode 27.1, and Android NDK

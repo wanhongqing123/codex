@@ -126,6 +126,7 @@ load / ABI 检查
   → initialize
   → initialized 通知
   → config/read
+  → 客户端身份检查
   → model/list
   → thread/start
   → turn/start（第一轮）
@@ -136,8 +137,18 @@ load / ABI 检查
   → 关闭后端、清理运行时变量
 ```
 
-`thread/start` 使用 ephemeral、read-only、approvalPolicy=never，并要求模型只进行文字对话。
+`thread/start` 使用 read-only、approvalPolicy=never，并要求模型只进行文字对话。
+线程是**持久化**的（`ephemeral: false`）：app-server 明确拒绝在 ephemeral 线程上使用
+`includeTurns`，而本 App 要验证历史能落盘并读回，因此启动时在 `CODEX_HOME/sessions/` 下
+生成 `rollout-*.jsonl`；重复运行会累积报告与线程记录，按需清理。
+
 第一轮让模型记住随机生成的 `ORBIT-...` 口令，第二轮要求复述；只有实际回复包含相同口令才通过。
+`thread/read` + `includeTurns` 之后还会断言返回的 `turns` 数量不少于 2，避免"RPC 没报错就算过"。
+
+「客户端身份」检查在 `config/read` 之后读取进程内实际生效的 `CODEX_USER_AGENT` 与
+`CODEX_SEND_CODEX_HEADERS`，断言 UA 等于本 App 的产品身份、协商头开关已关闭；
+不满足即判失败。身份与请求头的完整说明见
+[原生库构建与 iOS 真机测试](native-library-build.md#客户端身份与请求头)。
 
 `turn()` 区分启动响应与生成结束：启动响应提供 `turn.id`；`turn/completed` 才决定轮次成功与否。
 可见文本优先取结束对象的 agent message，缺少时使用累计的 `item/agentMessage/delta`。
