@@ -26,6 +26,7 @@ use crate::client::X_CODEX_TURN_METADATA_HEADER;
 use crate::client::X_CODEX_WINDOW_ID_HEADER;
 use crate::client::X_OPENAI_SUBAGENT_HEADER;
 use codex_history::HistoryInitialization;
+use codex_login::default_client::codex_headers_enabled;
 
 pub(crate) const INSTALLATION_ID_KEY: &str = "installation_id";
 pub(crate) const SESSION_ID_KEY: &str = "session_id";
@@ -416,25 +417,37 @@ impl CodexResponsesMetadata {
     }
 
     pub(crate) fn client_metadata(&self, include_internal: bool) -> HashMap<String, String> {
+        // Product-neutral identity is always reported; the Codex-specific keys are only attached
+        // when this build's client identity still speaks the Codex metadata convention.
+        let codex_headers = codex_headers_enabled();
         let mut client_metadata = HashMap::from([
-            (
-                X_CODEX_INSTALLATION_ID_HEADER.to_string(),
-                self.installation_id.clone(),
-            ),
             (SESSION_ID_KEY.to_string(), self.session_id.clone()),
             (THREAD_ID_KEY.to_string(), self.thread_id.clone()),
-            (X_CODEX_WINDOW_ID_HEADER.to_string(), self.window_id.clone()),
         ]);
+        if codex_headers {
+            client_metadata.insert(
+                X_CODEX_INSTALLATION_ID_HEADER.to_string(),
+                self.installation_id.clone(),
+            );
+            client_metadata.insert(
+                X_CODEX_WINDOW_ID_HEADER.to_string(),
+                self.window_id.clone(),
+            );
+        }
         if let Some(turn_id) = &self.turn_id {
             client_metadata.insert(TURN_ID_KEY.to_string(), turn_id.clone());
         }
-        if let Some(subagent_header) = &self.subagent_header {
+        if let Some(subagent_header) = &self.subagent_header
+            && codex_headers
+        {
             client_metadata.insert(
                 X_OPENAI_SUBAGENT_HEADER.to_string(),
                 subagent_header.clone(),
             );
         }
-        if let Some(parent_thread_id) = self.parent_thread_id {
+        if let Some(parent_thread_id) = self.parent_thread_id
+            && codex_headers
+        {
             client_metadata.insert(
                 X_CODEX_PARENT_THREAD_ID_HEADER.to_string(),
                 parent_thread_id.to_string(),
@@ -446,7 +459,8 @@ impl CodexResponsesMetadata {
         if let Some(root_turn_id) = &self.root_turn_id {
             client_metadata.insert(ROOT_TURN_ID_KEY.to_string(), root_turn_id.clone());
         }
-        if self.has_turn_metadata()
+        if codex_headers
+            && self.has_turn_metadata()
             && let Some(turn_metadata_json) = self.turn_metadata_json()
         {
             client_metadata.insert(X_CODEX_TURN_METADATA_HEADER.to_string(), turn_metadata_json);
@@ -456,6 +470,9 @@ impl CodexResponsesMetadata {
 
     pub(crate) fn compatibility_headers(&self) -> ApiHeaderMap {
         let mut headers = ApiHeaderMap::new();
+        if !codex_headers_enabled() {
+            return headers;
+        }
         insert_header(&mut headers, X_CODEX_WINDOW_ID_HEADER, &self.window_id);
         // Direct x-codex-turn-metadata is compatibility output. Keep the unbounded tool inventory
         // in client_metadata only so HTTP and WebSocket compatibility headers remain bounded.
