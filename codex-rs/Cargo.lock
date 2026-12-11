@@ -4248,6 +4248,7 @@ dependencies = [
  "codex-login",
  "codex-models-manager",
  "codex-protocol",
+ "codex-thread-store",
  "serde",
  "serde_json",
  "tempfile",

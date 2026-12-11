@@ -6,6 +6,7 @@
 //! This Rust API is the engine boundary; native ABI and UI mappings are separate.
 
 pub mod credentials;
+pub mod history;
 pub mod host_model;
 pub mod native;
 mod native_credentials;
@@ -159,6 +160,38 @@ impl MaichatAgentCommands {
         request: codex_protocol::turn_input::TurnInputRequest,
     ) -> CodexResult<codex_protocol::turn_input::TurnInputSubmission> {
         self.thread.start_or_steer_turn(request).await
+    }
+
+    /// Reads authoritative paginated history on a host worker. Cursors retain
+    /// the original store's thread/order checks. Payloads stay below the native
+    /// preparation budget; unsupported/legacy storage is an error, never empty.
+    pub async fn history_page(
+        &self,
+        cursor: Option<String>,
+        limit: usize,
+    ) -> anyhow::Result<history::HistoryPage> {
+        use codex_thread_store::{ItemSortKey, ListItemsParams, ListItemsPosition, SortDirection};
+        anyhow::ensure!(
+            (1..=150).contains(&limit),
+            "History limit must be between 1 and 150"
+        );
+        let page = self
+            .manager
+            .thread_store()
+            .list_items(ListItemsParams {
+                item_ids: None,
+                thread_id: self.thread_id,
+                turn_id: None,
+                include_archived: false,
+                position: cursor.map(ListItemsPosition::Cursor),
+                page_size: limit,
+                sort_direction: SortDirection::Desc,
+                sort_key: ItemSortKey::CreatedAtOrdinal,
+                after_updated_at_ordinal: None,
+                before_updated_at_ordinal: None,
+            })
+            .await?;
+        history::project(page)
     }
 
     /// Interrupts only this engine session, without terminating the host.

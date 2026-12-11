@@ -74,6 +74,12 @@ enum Command {
         request_id: String,
         thread_id: String,
     },
+    History {
+        request_id: String,
+        thread_id: String,
+        cursor: Option<String>,
+        limit: usize,
+    },
     Shutdown,
 }
 
@@ -235,7 +241,9 @@ async fn run(
         }
         match command {
             Command::Start { request_id } => {
-                let result = engine.start(StartThreadOptions::new(config.clone())).await;
+                let mut start = StartThreadOptions::new(config.clone());
+                start.history_mode = Some(codex_protocol::protocol::ThreadHistoryMode::Paginated);
+                let result = engine.start(start).await;
                 match result {
                     Ok(agent) => {
                         let (commands, mut events) = agent.into_parts();
@@ -320,6 +328,23 @@ async fn run(
                     callback.send("error", &request_id, &thread_id, "unknown_thread");
                 }
             }
+            Command::History {
+                request_id,
+                thread_id,
+                cursor,
+                limit,
+            } => {
+                if let Some(session) = sessions.get(&thread_id) {
+                    match session.commands.history_page(cursor, limit).await {
+                        Ok(page) => callback.send("history_page", &request_id, &thread_id, page),
+                        Err(_) => {
+                            callback.send("error", &request_id, &thread_id, "history_read_failed")
+                        }
+                    }
+                } else {
+                    callback.send("error", &request_id, &thread_id, "unknown_thread");
+                }
+            }
             Command::Close {
                 request_id,
                 thread_id,
@@ -350,6 +375,12 @@ pub extern "C" fn maichat_codex_abi_version() -> u32 {
     3
 }
 
+/// Optional ABI3 feature query. Older ABI3 libraries expose only text/interrupt.
+#[unsafe(no_mangle)]
+pub extern "C" fn maichat_codex_capabilities() -> u64 {
+    1 | 2 | 4 // text send, session interrupt, original paginated history
+}
+
 pub(crate) fn during_callback<R>(work: impl FnOnce() -> R) -> R {
     IN_CALLBACK.with(|inside| {
         struct Reset<'a>(&'a Cell<bool>, bool);
@@ -369,7 +400,8 @@ fn valid_request(command: &Command) -> bool {
         Command::Start { request_id }
         | Command::Send { request_id, .. }
         | Command::Interrupt { request_id, .. }
-        | Command::Close { request_id, .. } => request_id,
+        | Command::Close { request_id, .. }
+        | Command::History { request_id, .. } => request_id,
         Command::Shutdown => return false,
     };
     !id.is_empty() && id.len() <= 128 && id.bytes().all(|byte| byte.is_ascii_graphic())

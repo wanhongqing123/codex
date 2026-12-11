@@ -17,6 +17,9 @@ extern "C" {
  * A view switch detaches its binding; it does not destroy the account engine.
  */
 uint32_t maichat_codex_abi_version(void);
+/* Optional ABI3 feature query: bit0 text send, bit1 interrupt, bit2 history.
+ * Missing export on an older library means only bits0/1 are available. */
+uint64_t maichat_codex_capabilities(void);
 typedef void (*maichat_codex_event_callback)(const uint8_t*, size_t, void*);
 /* The host supplies only the selected supplier credential. The callback must
  * check the captured MaiChat account generation on every resolve/refresh and
@@ -41,7 +44,11 @@ int32_t maichat_codex_engine_create(const uint8_t* json, size_t length,
     maichat_codex_credential_callback credential_callback, void* credential_context,
     uint64_t* handle);
 /* Commands: start(request_id), send(request_id,thread_id,text),
- * interrupt(request_id,thread_id), close(request_id,thread_id).
+ * interrupt(request_id,thread_id), close(request_id,thread_id),
+ * history(request_id,thread_id,cursor|null,limit1..150).
+ * New native sessions use Core's original paginated history mode. No old thread
+ * is silently migrated. History pages retain original item IDs and store cursors;
+ * private reasoning/paths/tool fields are excluded from display snapshots.
  * Inputs are copied and bounded to64KiB; queue capacity64. Retry only busy or
  * invalid calls known not queued. Status0 is not model/turn completion.
  * Original backend events carry their real thread/message/item identities.

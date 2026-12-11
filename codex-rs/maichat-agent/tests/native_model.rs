@@ -237,6 +237,36 @@ fn direct_supplier_stream_uses_only_maichat_host_credentials() -> anyhow::Result
     if let Some(path) = std::env::var_os("MAICHAT_OWNED_EVENT_CAPTURE") {
         std::fs::write(path, serde_json::to_vec_pretty(&captured)?)?;
     }
+    assert_eq!(
+        send(
+            json!({"command":"history", "request_id":"owned-history-1", "thread_id":thread,
+                            "cursor":null, "limit":1})
+        ),
+        OK
+    );
+    let first = wait(&rx, "history_page");
+    assert_eq!(first["request_id"], "owned-history-1");
+    assert_eq!(first["payload"]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(first["payload"]["items"][0]["item"]["id"], "owned-answer");
+    assert_eq!(first["payload"]["items"][0]["item"]["type"], "AgentMessage");
+    let cursor = first["payload"]["next_cursor"]
+        .as_str()
+        .expect("original older-item cursor");
+    assert_eq!(
+        send(
+            json!({"command":"history", "request_id":"owned-history-2", "thread_id":thread,
+                            "cursor":cursor, "limit":1})
+        ),
+        OK
+    );
+    let second = wait(&rx, "history_page");
+    assert_eq!(second["payload"]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(second["payload"]["items"][0]["item"]["type"], "UserMessage");
+    assert_ne!(second["payload"]["items"][0]["item"]["id"], "owned-answer");
+    assert!(second["payload"]["next_cursor"].is_null());
+    if let Some(path) = std::env::var_os("MAICHAT_OWNED_HISTORY_CAPTURE") {
+        std::fs::write(path, serde_json::to_vec_pretty(&vec![first, second])?)?;
+    }
     observed_rx.recv_timeout(Duration::from_secs(2))?;
     assert_eq!(maichat_codex_engine_destroy(handle, 15000), OK);
     cleanup.handle = 0;

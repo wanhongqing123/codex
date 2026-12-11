@@ -29,7 +29,7 @@ credential behavior outside this entry is retained.
 
 The current fork supports Responses wire protocol; other MaiChat model protocols
 are rejected explicitly. This native API does not yet constitute a completed
-MaiChat UI adapter, approval/question/history bridge or target-device acceptance.
+MaiChat UI adapter, approval/question bridge or target-device acceptance.
 The existing `native-library-probe` remains the historical app-server feasibility
 probe and is not used by this entry point. No process stdio, signal handler or
 process environment is changed by this crate.
@@ -96,3 +96,12 @@ Cargo directory-source replacement and offline mode, retain all crate licenses
 and checksums, and verify resolution with an empty owned Cargo home before
 building. Runtime-closure audit, actual compilation and native integration are
 separate checks; source export by itself is not target-platform acceptance.
+
+Native-created sessions now select Core's original Paginated history mode.
+`history` calls the same bounded `history_page` library API (1..150 items,4MiB
+preparation budget) and returns original store cursors/item IDs. Legacy or
+unsupported stores fail explicitly; they are never migrated or reported as empty.
+Display snapshots omit raw tool fields, private paths and reasoning. Optional
+`maichat_codex_capabilities` bit2 advertises history without breaking older ABI3
+libraries. The owned supplier turn control reads two actual store pages and
+checks original IDs/cursor progress; no extra model request is made by history.
