@@ -5,6 +5,11 @@
 //! or changes process environment. MCP remains owned by the supplied Codex core.
 //! This Rust API is the engine boundary; native ABI and UI mappings are separate.
 
+pub mod credentials;
+pub mod host_model;
+pub mod native;
+mod native_credentials;
+
 use std::sync::Arc;
 
 use codex_core::CodexThread;
@@ -27,16 +32,19 @@ pub struct MaichatEngine {
 }
 
 impl MaichatEngine {
-    /// Uses the standard Codex auth, history, instruction and model services.
+    /// Uses MaiChat-owned credentials and the original Codex history,
+    /// instruction, MCP and model execution services. No Codex login fallback.
     /// No key is accepted in this API's parameters or written to diagnostics.
     /// Call on a host worker in a Tokio runtime, never the GUI/event callback.
     pub async fn from_config(
         config: &codex_core::config::Config,
         environments: Arc<codex_exec_server::EnvironmentManager>,
         extensions: Arc<codex_extension_api::ExtensionRegistry<codex_core::config::Config>>,
+        host_credentials: Arc<dyn credentials::MaichatCredentials>,
     ) -> anyhow::Result<Self> {
+        host_model::validate(config)?;
+        let credentials = credentials::manager(config, host_credentials);
         let state_db = codex_core::init_state_db(config).await;
-        let credentials = codex_login::AuthManager::shared_from_config(config, false).await?;
         let installation_id = codex_core::resolve_installation_id(&config.codex_home).await?;
         let startup = codex_core::build_startup_models(
             config,
@@ -70,6 +78,11 @@ impl MaichatEngine {
         })
     }
 
+    pub async fn shutdown_all(&self, timeout: std::time::Duration) -> bool {
+        let report = self.manager.shutdown_all_threads_bounded(timeout).await;
+        report.submit_failed.is_empty() && report.timed_out.is_empty()
+    }
+
     pub async fn start(&self, options: StartThreadOptions) -> CodexResult<MaichatAgent> {
         MaichatAgent::start(Arc::clone(&self.manager), options).await
     }
@@ -101,7 +114,7 @@ pub struct MaichatAgentEvents {
 impl MaichatAgent {
     /// Starts the real configured core, including its enabled MCP capabilities.
     /// The host keeps the control endpoint until explicit shutdown completes.
-    pub async fn start(
+    pub(crate) async fn start(
         manager: Arc<ThreadManager>,
         options: StartThreadOptions,
     ) -> CodexResult<Self> {
@@ -139,6 +152,13 @@ impl MaichatAgentCommands {
     /// Success returns a submission ID, not a completed-turn receipt.
     pub async fn submit(&self, operation: Op) -> CodexResult<String> {
         self.thread.submit(operation).await
+    }
+
+    pub async fn send(
+        &self,
+        request: codex_protocol::turn_input::TurnInputRequest,
+    ) -> CodexResult<codex_protocol::turn_input::TurnInputSubmission> {
+        self.thread.start_or_steer_turn(request).await
     }
 
     /// Interrupts only this engine session, without terminating the host.

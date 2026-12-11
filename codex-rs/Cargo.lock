@@ -4243,12 +4243,16 @@ dependencies = [
  "codex-core",
  "codex-exec-server",
  "codex-extension-api",
+ "codex-features",
  "codex-home",
  "codex-login",
  "codex-models-manager",
  "codex-protocol",
+ "serde",
+ "serde_json",
  "tempfile",
  "tokio",
+ "toml 0.9.11+spec-1.1.0",
 ]
 
 [[package]]

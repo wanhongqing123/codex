@@ -1,0 +1,631 @@
+//! Private native transport for the MaiChat Codex adapter. JSON here represents
+//! original Codex types; the shared UI protocol must not depend on this schema.
+//! All backend work runs on owned threads, never a process stdio/server loop.
+
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::Condvar;
+use std::sync::Mutex;
+use std::sync::OnceLock;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use codex_core::StartThreadOptions;
+use codex_exec_server::EnvironmentManager;
+use codex_exec_server::ExecServerRuntimeOptions;
+use codex_extension_api::ExtensionRegistryBuilder;
+use codex_protocol::turn_input::{TurnInput, TurnInputRequest, TurnInputSubmission};
+use codex_protocol::user_input::UserInput;
+use serde::Deserialize;
+use serde::Serialize;
+use tokio::sync::mpsc;
+
+use crate::MaichatAgentCommands;
+use crate::MaichatEngine;
+use crate::host_model::MaichatModel;
+pub use crate::native_credentials::CredentialCallback;
+use crate::native_credentials::{NativeCredentials, Provider};
+
+pub const OK: i32 = 0;
+pub const INVALID: i32 = 1;
+pub const BUSY: i32 = 2;
+pub const PANIC: i32 = 3;
+pub const UNSUPPORTED: i32 = 4;
+const MAX_COMMAND: usize = 64 * 1024;
+const MAX_EVENT: usize = 8 * 1024 * 1024;
+const STACK_BYTES: usize = 8 * 1024 * 1024;
+
+pub type EventCallback = unsafe extern "C" fn(*const u8, usize, *mut c_void);
+thread_local! { static IN_CALLBACK: Cell<bool> = const { Cell::new(false) }; }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Options {
+    storage_directory: PathBuf,
+    workspace: PathBuf,
+    helper_executable: Option<PathBuf>,
+    account_generation: u64,
+    model: MaichatModel,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
+enum Command {
+    Start {
+        request_id: String,
+    },
+    Send {
+        request_id: String,
+        thread_id: String,
+        text: String,
+    },
+    Interrupt {
+        request_id: String,
+        thread_id: String,
+    },
+    Close {
+        request_id: String,
+        thread_id: String,
+    },
+    Shutdown,
+}
+
+struct Instance {
+    sender: mpsc::Sender<Command>,
+    closing: AtomicBool,
+    finished: Mutex<bool>,
+    wake: Condvar,
+    worker: Mutex<Option<JoinHandle<()>>>,
+}
+static INSTANCES: OnceLock<Mutex<HashMap<u64, Arc<Instance>>>> = OnceLock::new();
+static NEXT_HANDLE: AtomicU64 = AtomicU64::new(1);
+
+fn instances() -> &'static Mutex<HashMap<u64, Arc<Instance>>> {
+    INSTANCES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+struct Callback {
+    function: EventCallback,
+    context: usize,
+    order: Mutex<(u64, bool)>,
+}
+
+#[derive(Serialize)]
+struct Envelope<'a, T: Serialize> {
+    kind: &'a str,
+    request_id: &'a str,
+    thread_id: &'a str,
+    sequence: u64,
+    payload: T,
+}
+
+struct BoundedBytes(Vec<u8>);
+impl Write for BoundedBytes {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if self.0.len().saturating_add(bytes.len()) > MAX_EVENT {
+            return Err(std::io::Error::other(
+                "native event exceeds delivery budget",
+            ));
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Callback {
+    fn send<T: Serialize>(&self, kind: &str, request: &str, thread: &str, payload: T) {
+        let Ok(mut sequence) = self.order.lock() else {
+            return;
+        };
+        if !sequence.1 {
+            return;
+        }
+        let Some(next) = sequence.0.checked_add(1) else {
+            return;
+        };
+        sequence.0 = next;
+        let mut data = BoundedBytes(Vec::new());
+        let event = Envelope {
+            kind,
+            request_id: request,
+            thread_id: thread,
+            sequence: next,
+            payload,
+        };
+        if serde_json::to_writer(&mut data, &event).is_err() {
+            data.0.clear();
+            let failed = Envelope {
+                kind: "error",
+                request_id: request,
+                thread_id: thread,
+                sequence: next,
+                payload: "native_event_too_large_resync_required",
+            };
+            if serde_json::to_writer(&mut data, &failed).is_err() {
+                return;
+            }
+        }
+        IN_CALLBACK.with(|inside| {
+            inside.set(true);
+            // The native host guarantees callback/context lifetime through successful destroy.
+            unsafe {
+                (self.function)(data.0.as_ptr(), data.0.len(), self.context as *mut c_void);
+            }
+            inside.set(false);
+        });
+    }
+}
+
+struct Session {
+    commands: MaichatAgentCommands,
+    pump: JoinHandleGuard,
+}
+struct JoinHandleGuard(tokio::task::JoinHandle<()>);
+impl Drop for JoinHandleGuard {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+async fn run(
+    options: Options,
+    mut receiver: mpsc::Receiver<Command>,
+    instance: Arc<Instance>,
+    callback: Arc<Callback>,
+    credentials: Arc<NativeCredentials>,
+) -> anyhow::Result<()> {
+    let config = options
+        .model
+        .config_builder(
+            options.storage_directory,
+            options.workspace,
+            options.helper_executable,
+        )
+        .build()
+        .await?;
+    let runtime_paths = if config.codex_self_exe.is_some() {
+        Some(ExecServerRuntimeOptions::from_optional_paths(
+            config.codex_self_exe.clone(),
+            config.codex_linux_sandbox_exe.clone(),
+        )?)
+    } else {
+        None
+    };
+    let environments = Arc::new(
+        EnvironmentManager::from_codex_home(
+            config.codex_home.clone(),
+            runtime_paths,
+            config.http_client_factory(),
+        )
+        .await?,
+    );
+    let engine = MaichatEngine::from_config(
+        &config,
+        environments,
+        Arc::new(ExtensionRegistryBuilder::new().build()),
+        Arc::new(Provider(Arc::clone(&credentials))),
+    )
+    .await?;
+    let mut sessions = HashMap::<String, Session>::new();
+    callback.send("ready", "", "", ());
+    while let Some(command) = receiver.recv().await {
+        if instance.closing.load(Ordering::Acquire) || matches!(command, Command::Shutdown) {
+            if engine.shutdown_all(Duration::from_secs(5)).await {
+                for session in sessions.values() {
+                    session.pump.0.abort();
+                }
+                for (_, mut session) in sessions.drain() {
+                    let _ = (&mut session.pump.0).await;
+                }
+                callback.send("shutdown_complete", "", "", ());
+                return Ok(());
+            }
+            callback.send("error", "", "", "shutdown_incomplete_retry_destroy");
+            continue;
+        }
+        match command {
+            Command::Start { request_id } => {
+                let result = engine.start(StartThreadOptions::new(config.clone())).await;
+                match result {
+                    Ok(agent) => {
+                        let (commands, mut events) = agent.into_parts();
+                        let thread_id = commands.thread_id().to_string();
+                        callback.send(
+                            "session_started",
+                            &request_id,
+                            &thread_id,
+                            commands.configured(),
+                        );
+                        let sink = Arc::clone(&callback);
+                        let owner = thread_id.clone();
+                        let pump = tokio::spawn(async move {
+                            while let Ok(event) = events.next_event().await {
+                                sink.send("core_event", "", &owner, event);
+                            }
+                        });
+                        sessions.insert(
+                            thread_id,
+                            Session {
+                                commands,
+                                pump: JoinHandleGuard(pump),
+                            },
+                        );
+                    }
+                    _ => callback.send("error", &request_id, "", "session_start_failed"),
+                }
+            }
+            Command::Send {
+                request_id,
+                thread_id,
+                text,
+            } => {
+                if let Some(session) = sessions.get(&thread_id) {
+                    let request = TurnInputRequest::new(TurnInput::UserInput {
+                        content: vec![UserInput::Text {
+                            text,
+                            text_elements: Vec::new(),
+                        }],
+                        client_id: Some(request_id.clone()),
+                    });
+                    match session.commands.send(request).await {
+                        Ok(TurnInputSubmission::Started {
+                            turn_id,
+                            root_turn_id,
+                        }) => callback.send(
+                            "input_started",
+                            &request_id,
+                            &thread_id,
+                            [turn_id, root_turn_id],
+                        ),
+                        Ok(TurnInputSubmission::Steered {
+                            turn_id,
+                            root_turn_id,
+                        }) => callback.send(
+                            "input_steered",
+                            &request_id,
+                            &thread_id,
+                            [turn_id, root_turn_id],
+                        ),
+                        Ok(TurnInputSubmission::Accepted) => {
+                            callback.send("input_accepted", &request_id, &thread_id, ())
+                        }
+                        _ => callback.send("error", &request_id, &thread_id, "input_not_submitted"),
+                    }
+                } else {
+                    callback.send("error", &request_id, &thread_id, "unknown_thread");
+                }
+            }
+            Command::Interrupt {
+                request_id,
+                thread_id,
+            } => {
+                if let Some(session) = sessions.get(&thread_id) {
+                    match session.commands.interrupt().await {
+                        Ok(id) => callback.send("accepted", &request_id, &thread_id, id),
+                        Err(_) => {
+                            callback.send("error", &request_id, &thread_id, "interrupt_rejected")
+                        }
+                    }
+                } else {
+                    callback.send("error", &request_id, &thread_id, "unknown_thread");
+                }
+            }
+            Command::Close {
+                request_id,
+                thread_id,
+            } => {
+                if let Some(session) = sessions.get(&thread_id) {
+                    if session.commands.shutdown().await.is_ok() {
+                        if let Some(mut session) = sessions.remove(&thread_id) {
+                            session.pump.0.abort();
+                            let _ = (&mut session.pump.0).await;
+                        }
+                        callback.send("session_closed", &request_id, &thread_id, ());
+                    } else {
+                        callback.send("error", &request_id, &thread_id, "session_shutdown_failed");
+                    }
+                } else {
+                    callback.send("error", &request_id, &thread_id, "unknown_thread");
+                }
+            }
+            Command::Shutdown => unreachable!(),
+        }
+    }
+    Ok(())
+}
+
+/// Version of this private native adapter ABI. Does not initialize the engine.
+#[unsafe(no_mangle)]
+pub extern "C" fn maichat_codex_abi_version() -> u32 {
+    3
+}
+
+pub(crate) fn during_callback<R>(work: impl FnOnce() -> R) -> R {
+    IN_CALLBACK.with(|inside| {
+        struct Reset<'a>(&'a Cell<bool>, bool);
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                self.0.set(self.1);
+            }
+        }
+        let previous = inside.replace(true);
+        let _reset = Reset(inside, previous);
+        work()
+    })
+}
+
+fn valid_request(command: &Command) -> bool {
+    let id = match command {
+        Command::Start { request_id }
+        | Command::Send { request_id, .. }
+        | Command::Interrupt { request_id, .. }
+        | Command::Close { request_id, .. } => request_id,
+        Command::Shutdown => return false,
+    };
+    !id.is_empty() && id.len() <= 128 && id.bytes().all(|byte| byte.is_ascii_graphic())
+}
+
+fn boundary(work: impl FnOnce() -> i32) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or(PANIC)
+}
+
+/// Starts an owned native worker. `json` is borrowed UTF-8 for this call only.
+/// Callback bytes are borrowed for callback duration and must be copied by host.
+/// Callback/context remain valid until destroy returns OK. Callbacks must return
+/// quickly, never throw across C, and never call destroy reentrantly.
+///
+/// # Safety
+/// Non-null pointers must reference valid readable/writable ranges as declared.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maichat_codex_engine_create(
+    json: *const u8,
+    len: usize,
+    callback: Option<EventCallback>,
+    context: *mut c_void,
+    credential_callback: Option<CredentialCallback>,
+    credential_context: *mut c_void,
+    out_handle: *mut u64,
+) -> i32 {
+    boundary(|| {
+        if out_handle.is_null() || json.is_null() || len == 0 || len > MAX_COMMAND {
+            return INVALID;
+        }
+        // Caller owns a valid writable out handle and readable input range.
+        unsafe {
+            *out_handle = 0;
+        }
+        let (Some(function), Some(credential_callback)) = (callback, credential_callback) else {
+            return INVALID;
+        };
+        let Ok(options) =
+            serde_json::from_slice::<Options>(unsafe { std::slice::from_raw_parts(json, len) })
+        else {
+            return INVALID;
+        };
+        if !options.storage_directory.is_absolute()
+            || !options.workspace.is_absolute()
+            || options.account_generation == 0
+        {
+            return INVALID;
+        }
+        if !options.model.is_supported() {
+            return UNSUPPORTED;
+        }
+        let credentials = NativeCredentials::new(
+            credential_callback,
+            credential_context,
+            options.account_generation,
+        );
+        let Ok(handle) = NEXT_HANDLE.try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+            value.checked_add(1)
+        }) else {
+            return BUSY;
+        };
+        let (sender, receiver) = mpsc::channel(64);
+        let instance = Arc::new(Instance {
+            sender,
+            closing: AtomicBool::new(false),
+            finished: Mutex::new(false),
+            wake: Condvar::new(),
+            worker: Mutex::new(None),
+        });
+        let worker_instance = Arc::clone(&instance);
+        let callback = Arc::new(Callback {
+            function,
+            context: context as usize,
+            order: Mutex::new((0, true)),
+        });
+        // Acquire all fallible registry locks before spawning. A failed create
+        // must never leave a worker holding the caller's borrowed contexts.
+        let Ok(mut all) = instances().lock() else {
+            return PANIC;
+        };
+        let Ok(mut worker) = instance.worker.lock() else {
+            return PANIC;
+        };
+        let thread = std::thread::Builder::new()
+            .name("maichat-codex".to_owned())
+            .stack_size(STACK_BYTES)
+            .spawn(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let runtime = tokio::runtime::Builder::new_multi_thread()
+                        .worker_threads(2)
+                        .thread_name("maichat-codex-io")
+                        .thread_stack_size(STACK_BYTES)
+                        .enable_all()
+                        .build();
+                    match runtime {
+                        Ok(runtime) => {
+                            let result = runtime.block_on(Box::pin(run(
+                                options,
+                                receiver,
+                                Arc::clone(&worker_instance),
+                                Arc::clone(&callback),
+                                Arc::clone(&credentials),
+                            )));
+                            if result.is_err() {
+                                callback.send("error", "", "", "engine_initialization_failed");
+                            }
+                            runtime.shutdown_timeout(Duration::from_secs(2));
+                        }
+                        Err(_) => callback.send("error", "", "", "runtime_initialization_failed"),
+                    }
+                }));
+                if result.is_err() {
+                    callback.send("error", "", "", "engine_panicked");
+                }
+                credentials.disable_and_wait();
+                // Wait for any current native callback, then suppress late
+                // aborted pumps before publishing the worker completion fence.
+                if let Ok(mut order) = callback.order.lock() {
+                    order.1 = false;
+                }
+                if let Ok(mut done) = worker_instance.finished.lock() {
+                    *done = true;
+                    worker_instance.wake.notify_all();
+                }
+            });
+        let Ok(thread) = thread else {
+            return BUSY;
+        };
+        *worker = Some(thread);
+        drop(worker);
+        all.insert(handle, instance);
+        // Same writable caller-owned out handle checked above.
+        unsafe {
+            *out_handle = handle;
+        }
+        OK
+    })
+}
+
+/// Queues one copied command. BUSY/INVALID mean it was not queued; OK only means
+/// queued. The callback reports actual acceptance/failure, then original events.
+///
+/// # Safety
+/// `json` must reference `len` readable bytes for the duration of this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maichat_codex_engine_dispatch(
+    handle: u64,
+    json: *const u8,
+    len: usize,
+) -> i32 {
+    boundary(|| {
+        if json.is_null() || len == 0 || len > MAX_COMMAND {
+            return INVALID;
+        }
+        // Caller supplies this readable input range; parsing does not retain it.
+        let Ok(command) =
+            serde_json::from_slice::<Command>(unsafe { std::slice::from_raw_parts(json, len) })
+        else {
+            return INVALID;
+        };
+        if !valid_request(&command) {
+            return INVALID;
+        }
+        let Ok(all) = instances().lock() else {
+            return PANIC;
+        };
+        let Some(instance) = all.get(&handle) else {
+            return INVALID;
+        };
+        if instance.closing.load(Ordering::Acquire) {
+            return BUSY;
+        }
+        match instance.sender.try_send(command) {
+            Ok(()) => OK,
+            Err(mpsc::error::TrySendError::Full(_)) => BUSY,
+            Err(mpsc::error::TrySendError::Closed(_)) => INVALID,
+        }
+    })
+}
+
+fn lifecycle_lock<T>(
+    mutex: &Mutex<T>,
+    nonblocking: bool,
+) -> Result<std::sync::MutexGuard<'_, T>, i32> {
+    if nonblocking {
+        mutex.try_lock().map_err(|error| match error {
+            std::sync::TryLockError::WouldBlock => BUSY,
+            std::sync::TryLockError::Poisoned(_) => PANIC,
+        })
+    } else {
+        mutex.lock().map_err(|_| PANIC)
+    }
+}
+
+/// Requests bounded shutdown. On BUSY retain callback/context and retry; a
+/// successful return joins the worker and guarantees no subsequent callbacks.
+/// Zero wait is a nonblocking close/poll for host lifecycle queues. Positive
+/// waits belong on a worker, never GUI. Never call from a native callback.
+#[unsafe(no_mangle)]
+pub extern "C" fn maichat_codex_engine_destroy(handle: u64, wait_ms: u32) -> i32 {
+    boundary(|| {
+        if IN_CALLBACK.with(Cell::get) || wait_ms > 30000 {
+            return INVALID;
+        }
+        let instance = {
+            let all = match lifecycle_lock(instances(), wait_ms == 0) {
+                Ok(all) => all,
+                Err(status) => return status,
+            };
+            let Some(instance) = all.get(&handle) else {
+                return INVALID;
+            };
+            Arc::clone(instance)
+        };
+        instance.closing.store(true, Ordering::Release);
+        let _ = instance.sender.try_send(Command::Shutdown);
+        let done = match lifecycle_lock(&instance.finished, wait_ms == 0) {
+            Ok(done) => done,
+            Err(status) => return status,
+        };
+        let done = if wait_ms == 0 {
+            if !*done {
+                return BUSY;
+            }
+            done
+        } else {
+            let Ok((done, _)) = instance.wake.wait_timeout_while(
+                done,
+                Duration::from_millis(u64::from(wait_ms)),
+                |done| !*done,
+            ) else {
+                return PANIC;
+            };
+            if !*done {
+                return BUSY;
+            }
+            done
+        };
+        drop(done);
+        let mut worker = match lifecycle_lock(&instance.worker, wait_ms == 0) {
+            Ok(worker) => worker,
+            Err(status) => return status,
+        };
+        if wait_ms == 0 && worker.as_ref().is_some_and(|worker| !worker.is_finished()) {
+            return BUSY;
+        }
+        if let Some(worker) = worker.take() {
+            if worker.join().is_err() {
+                return PANIC;
+            }
+        }
+        let mut all = match lifecycle_lock(instances(), wait_ms == 0) {
+            Ok(all) => all,
+            Err(status) => return status,
+        };
+        all.remove(&handle);
+        OK
+    })
+}

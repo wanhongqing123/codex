@@ -1,0 +1,58 @@
+#ifndef MAICHAT_CODEX_AGENT_H
+#define MAICHAT_CODEX_AGENT_H
+#include <stddef.h>
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Private Codex adapter ABI, version3. The common UI protocol is defined by
+ * MaiChat/Conversation, not these original-backend JSON payloads.
+ * Status0=queued/success,1=invalid/closed,2=busy,3=caught Rust panic,
+ * 4=unsupported model protocol.
+ * Callbacks are on owned backend workers. Copy bytes before returning; never
+ * throw/unwind across C, block the callback, or call destroy from it.
+ * No callback can occur after a successful destroy. On busy, keep context and
+ * module loaded and retry. Serialize create/destroy lifetime operations.
+ * A view switch detaches its binding; it does not destroy the account engine.
+ */
+uint32_t maichat_codex_abi_version(void);
+typedef void (*maichat_codex_event_callback)(const uint8_t*, size_t, void*);
+/* The host supplies only the selected supplier credential. The callback must
+ * check the captured MaiChat account generation on every resolve/refresh and
+ * return2 on logout/replacement. Status0=success,1=unavailable,2=revoked,3=canceled.
+ * Write at most capacity bytes and set written; no key enters command JSON.
+ * Refresh/network work belongs to the host account/model service. The callback
+ * runs on a backend blocking worker, may have a bounded host-I/O wait, and must
+ * never call destroy. Both contexts remain valid until successful destroy.
+ */
+typedef int32_t (*maichat_codex_credential_callback)(uint64_t account_generation,
+    uint32_t refresh, uint8_t* output, size_t capacity, size_t* written, void* context);
+/* Options: absolute storage_directory/workspace, account_generation>0, optional
+ * helper_executable, model:{id,base_url,wire_api:"responses"}. The host owns the
+ * model route. Storage retains backend history/MCP configuration, not Codex login.
+ * Credentials are mandatory host callbacks; no auth.json/keyring/env fallback.
+ * Without executor paths configure environments without a local executor.
+ * Creation returns a handle; ready/error comes asynchronously, potentially
+ * before this call returns. Initialize both contexts before calling.
+ */
+int32_t maichat_codex_engine_create(const uint8_t* json, size_t length,
+    maichat_codex_event_callback callback, void* context,
+    maichat_codex_credential_callback credential_callback, void* credential_context,
+    uint64_t* handle);
+/* Commands: start(request_id), send(request_id,thread_id,text),
+ * interrupt(request_id,thread_id), close(request_id,thread_id).
+ * Inputs are copied and bounded to64KiB; queue capacity64. Retry only busy or
+ * invalid calls known not queued. Status0 is not model/turn completion.
+ * Original backend events carry their real thread/message/item identities.
+ */
+int32_t maichat_codex_engine_dispatch(uint64_t handle, const uint8_t* json, size_t length);
+/* wait0 requests shutdown and polls without waiting; busy means retry later.
+ * Positive wait1..30000ms is a worker-thread lifecycle operation per attempt.
+ * Keep callback/context alive until0;1 also reports an already invalid handle.
+ */
+int32_t maichat_codex_engine_destroy(uint64_t handle, uint32_t wait_ms);
+#ifdef __cplusplus
+}
+#endif
+#endif

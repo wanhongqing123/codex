@@ -2,9 +2,11 @@
 
 This crate is the library entry point for the `maichat/agent` branch. It calls
 `codex-core` directly instead of running CLI or app-server transport. It retains
-Codex's original model clients, authentication, history, MCP and tool policies.
+Codex's original model clients, history, MCP and tool policies. Account login,
+model selection, supplier credentials and refresh belong exclusively to MaiChat.
 
-The host supplies validated `Config`, execution environments and extensions to
+The host supplies its selected Responses-compatible `MaichatModel`, validated
+`Config`, execution environments, extensions and `MaichatCredentials` provider to
 `MaichatEngine::from_config`. This builds the ordinary authoritative Codex
 manager/store family. `engine.start(StartThreadOptions)` returns a session that
 splits into a cloneable command endpoint and a non-cloneable event reader.
@@ -16,7 +18,18 @@ registration. It does not remove a replacement session with the same ID. Hosts
 must keep the control endpoint until shutdown completes and route owned events
 through their bounded UI queue and current account/session generation.
 
-This is currently a Rust API, not a completed native C ABI or MaiChat UI adapter.
+The private native ABI is declared in `include/maichat_codex_agent.h` (version3).
+It owns bounded command/event delivery and worker lifecycle; both the event and
+credential contexts must survive until successful destroy. Supplier credentials
+travel through the dedicated host callback, never command JSON. Account generation
+is checked by the host provider for every resolve/refresh. `auth.json`, keyring,
+Codex/ChatGPT login and login-environment fallback are not selected. Provider
+failure revokes cached model credentials in this host-owned mode. Legacy Codex
+credential behavior outside this entry is retained.
+
+The current fork supports Responses wire protocol; other MaiChat model protocols
+are rejected explicitly. This native API does not yet constitute a completed
+MaiChat UI adapter, approval/question/history bridge or target-device acceptance.
 The existing `native-library-probe` remains the historical app-server feasibility
 probe and is not used by this entry point. No process stdio, signal handler or
 process environment is changed by this crate.
@@ -27,7 +40,7 @@ Run using the repository's pinned Rust1.99.1 toolchain:
 
 ```sh
 cargo check --offline --locked -p codex-maichat-agent --lib --profile dev-small
-cargo test --offline --locked -p codex-maichat-agent --profile dev-small --test lifecycle
+cargo test --offline --locked -p codex-maichat-agent --profile dev-small --tests
 python3 maichat-agent/audit.py --output target/maichat-runtime-audit.json
 ```
 
@@ -46,3 +59,15 @@ build; the passing control uses the same8MiB host/worker stack and pinned-root
 future setup as `core/tests/common/test_codex.rs::run_test_with_large_stack`.
 No fake executable path or process-global `RUST_MIN_STACK` workaround is used.
 This establishes only startup/shutdown, not model/tool or native-host acceptance.
+
+The workspace default member is this embedded library. CLI/TUI/app-server
+front ends remain explicit legacy/upstream targets, not default product inputs.
+The historical native probe and its login/client experiments are not this entry.
+
+Host credential controls now cover resolve/revoke, refresh failure and failed
+provider replacement while an owned valid legacy `auth.json` is present. A real
+Core turn against an owned loopback Responses endpoint checks the selected model,
+host-only Authorization, answer and task completion; no paid service is used.
+The native ABI is also loaded by the MaiChat Qt host control, which uses its
+ordinary credential bridge and the same source-event projection. These controls
+do not replace product UI, approval, tool execution or device acceptance.

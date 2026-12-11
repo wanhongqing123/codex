@@ -2,10 +2,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use codex_core::StartThreadOptions;
-use codex_core::config::ConfigBuilder;
 use codex_exec_server::EnvironmentManager;
 use codex_extension_api::ExtensionRegistryBuilder;
 use codex_maichat_agent::MaichatEngine;
+use codex_maichat_agent::credentials::{CredentialFuture, MaichatCredentials};
+use codex_maichat_agent::host_model::MaichatModel;
+struct OwnedCredentials;
+impl MaichatCredentials for OwnedCredentials {
+    fn credential(&self, _: bool) -> CredentialFuture<'_> {
+        Box::pin(async { Ok("owned-loopback-not-a-real-key".to_owned()) })
+    }
+}
 use tempfile::TempDir;
 
 /// An owned backend startup/shutdown control. Never submits a model prompt,
@@ -52,9 +59,17 @@ requires_openai_auth = false
 include_local = false
 "#,
     )?;
-    let config = ConfigBuilder::default()
-        .codex_home(home.path().to_path_buf())
-        .fallback_cwd(Some(workspace.path().to_path_buf()))
+    let model = MaichatModel {
+        id: "owned-model".to_owned(),
+        base_url: "http://127.0.0.1:9/v1".to_owned(),
+        wire_api: "responses".to_owned(),
+    };
+    let config = model
+        .config_builder(
+            home.path().to_path_buf(),
+            workspace.path().to_path_buf(),
+            None,
+        )
         .build()
         .await?;
     let environments = Arc::new(
@@ -69,6 +84,7 @@ include_local = false
         &config,
         environments,
         Arc::new(ExtensionRegistryBuilder::new().build()),
+        Arc::new(OwnedCredentials),
     )
     .await?;
     let agent = tokio::time::timeout(

@@ -2292,6 +2292,8 @@ pub struct AuthManager {
     agent_identity_lock: Semaphore,
     agent_identity_bootstrap_cooldown: Mutex<AgentIdentityBootstrapCooldown>,
     external_auth: RwLock<Option<Arc<dyn ExternalAuth>>>,
+    // Host-owned accounts must never reuse credentials after provider failure.
+    external_auth_fail_closed: bool,
     workload_identity_selected: bool,
     auth_route_config: AuthRouteConfig,
     // Provider credentials follow the primary account's policy without owning its lifecycle.
@@ -2463,6 +2465,7 @@ impl AuthManager {
             agent_identity_lock: Semaphore::new(/*permits*/ 1),
             agent_identity_bootstrap_cooldown: Mutex::default(),
             external_auth: RwLock::new(None),
+            external_auth_fail_closed: false,
             workload_identity_selected: false,
             auth_route_config,
             owns_network_policy: true,
@@ -2485,7 +2488,20 @@ impl AuthManager {
                 auth_route_config: crate::test_support::transport_default_auth_route_config(),
             },
             /*owns_network_policy*/ true,
+            /*external_auth_fail_closed*/ false,
         )
+    }
+
+    /// Uses only a host-owned credential provider, without reading ambient auth
+    /// storage, keyring, login environment variables or interactive login state.
+    /// Provider errors revoke cached credentials; no stale-key fallback is allowed.
+    /// Credentials are resolved lazily by `auth()`, so offline history remains
+    /// usable when the host cannot currently supply a model credential.
+    pub fn host_owned_with_runtime(
+        external_auth: Arc<dyn ExternalAuth>,
+        runtime: AuthRuntimeConfig,
+    ) -> Arc<Self> {
+        Self::from_cached_auth(None, Some(external_auth), runtime, true, true)
     }
 
     /// An explicitly selected API key with no ambient auth-storage or refresh fallback.
@@ -2496,6 +2512,7 @@ impl AuthManager {
             Some(Arc::new(FixedApiKeyAuth(auth))),
             runtime,
             /*owns_network_policy*/ false,
+            /*external_auth_fail_closed*/ false,
         )
     }
 
@@ -2509,6 +2526,7 @@ impl AuthManager {
             Some(Arc::new(BearerTokenRefresher::new(config, HashMap::new()))),
             runtime,
             /*owns_network_policy*/ false,
+            /*external_auth_fail_closed*/ false,
         )
     }
 
@@ -2517,6 +2535,7 @@ impl AuthManager {
         external_auth: Option<Arc<dyn ExternalAuth>>,
         runtime: AuthRuntimeConfig,
         owns_network_policy: bool,
+        external_auth_fail_closed: bool,
     ) -> Arc<Self> {
         let cached = CachedAuth {
             auth,
@@ -2547,6 +2566,7 @@ impl AuthManager {
             agent_identity_lock: Semaphore::new(/*permits*/ 1),
             agent_identity_bootstrap_cooldown: Mutex::default(),
             external_auth: RwLock::new(external_auth),
+            external_auth_fail_closed,
             workload_identity_selected: false,
             allowed_auth_modes: RwLock::new(None),
             auth_route_config: runtime.auth_route_config,
@@ -2580,6 +2600,7 @@ impl AuthManager {
             agent_identity_lock: Semaphore::new(/*permits*/ 1),
             agent_identity_bootstrap_cooldown: Mutex::default(),
             external_auth: RwLock::new(None),
+            external_auth_fail_closed: false,
             workload_identity_selected: false,
             allowed_auth_modes: RwLock::new(None),
             auth_route_config: crate::test_support::transport_default_auth_route_config(),
@@ -2621,6 +2642,7 @@ impl AuthManager {
             agent_identity_lock: Semaphore::new(/*permits*/ 1),
             agent_identity_bootstrap_cooldown: Mutex::default(),
             external_auth: RwLock::new(None),
+            external_auth_fail_closed: false,
             workload_identity_selected: false,
             allowed_auth_modes: RwLock::new(None),
             auth_route_config: crate::test_support::transport_default_auth_route_config(),
@@ -2661,6 +2683,7 @@ impl AuthManager {
             agent_identity_lock: Semaphore::new(/*permits*/ 1),
             agent_identity_bootstrap_cooldown: Mutex::default(),
             external_auth: RwLock::new(Some(Arc::new(BearerTokenRefresher::new(config, env)))),
+            external_auth_fail_closed: false,
             workload_identity_selected: false,
             allowed_auth_modes: RwLock::new(None),
             owns_network_policy: false,
@@ -3128,6 +3151,18 @@ impl AuthManager {
         &self,
         cached_auth: Option<&CodexAuth>,
     ) -> Result<Option<CodexAuth>, RefreshTokenError> {
+        if self.external_auth_fail_closed {
+            let Some(external_auth) = self.external_auth_provider() else {
+                return Ok(None);
+            };
+            return match self.resolve_external_auth(external_auth.as_ref()).await {
+                Ok(auth) => Ok(Some(auth)),
+                Err(error) => {
+                    self.set_cached_auth(None);
+                    Err(error)
+                }
+            };
+        }
         if let Some(external_auth) = self.external_auth_provider() {
             let cached_auth = self.auth_cached();
             if cached_auth
@@ -3311,7 +3346,18 @@ impl AuthManager {
         &self,
         external_auth: Arc<dyn ExternalAuth>,
     ) -> Result<(), RefreshTokenError> {
-        let auth = self.resolve_external_auth(external_auth.as_ref()).await?;
+        let auth = match self.resolve_external_auth(external_auth.as_ref()).await {
+            Ok(auth) => auth,
+            Err(error) => {
+                if self.external_auth_fail_closed {
+                    if let Ok(mut slot) = self.external_auth.write() {
+                        *slot = None;
+                    }
+                    self.set_cached_auth(None);
+                }
+                return Err(error);
+            }
+        };
         let mut external_auth_slot = self.external_auth.write().map_err(|_| {
             RefreshTokenError::Transient(std::io::Error::other("external auth lock is poisoned"))
         })?;
@@ -3801,11 +3847,22 @@ impl AuthManager {
             previous_account_id,
         };
 
-        let refreshed = external_auth
+        let refreshed = match external_auth
             .refresh(context)
             .await
-            .map_err(|error| external_auth.classify_error(error))?;
-        self.validate_external_auth(&refreshed, external_auth.as_ref())?;
+            .map_err(|error| external_auth.classify_error(error))
+            .and_then(|auth| {
+                self.validate_external_auth(&auth, external_auth.as_ref())?;
+                Ok(auth)
+            }) {
+            Ok(auth) => auth,
+            Err(error) => {
+                if self.external_auth_fail_closed {
+                    self.set_cached_auth(None);
+                }
+                return Err(error);
+            }
+        };
         self.commit_external_auth(refreshed)?;
         Ok(())
     }
@@ -3836,6 +3893,11 @@ impl AuthManager {
         auth: &CodexAuth,
         external_auth: &dyn ExternalAuth,
     ) -> Result<(), RefreshTokenError> {
+        if self.external_auth_fail_closed && !auth.is_api_key_auth() {
+            return Err(permanent_external_auth_error(
+                "Host-owned supplier credential required",
+            ));
+        }
         let allowed_login_methods = self.allowed_login_methods();
         validate_auth_restrictions(
             Some(&allowed_login_methods),

@@ -178,6 +178,7 @@ members = [
     "plugin-archive-verification",
     "model-provider",
 ]
+default-members = ["maichat-agent"]
 resolver = "2"
 
 [workspace.package]
