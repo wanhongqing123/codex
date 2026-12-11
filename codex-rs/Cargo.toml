@@ -678,6 +678,9 @@ debug = "line-tables-only"
 
 [profile.dev-small]
 inherits = "dev"
+# Keep this compact embedded-development profile from retaining multi-GB
+# incremental snapshots for every Core feature graph. Linked outputs still cache.
+incremental = false
 opt-level = 0
 debug = "none"
 strip = "symbols"

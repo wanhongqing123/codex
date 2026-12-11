@@ -71,3 +71,9 @@ host-only Authorization, answer and task completion; no paid service is used.
 The native ABI is also loaded by the MaiChat Qt host control, which uses its
 ordinary credential bridge and the same source-event projection. These controls
 do not replace product UI, approval, tool execution or device acceptance.
+
+The compact `dev-small` profile disables incremental snapshots after the owned
+macOS build accumulated roughly15GiB of them. Cargo still retains compiled
+libraries and executable outputs. Clearing those snapshots does not delete the
+source, linked native library or test evidence; the next edited crate may compile
+more slowly. Historical/native probe build directories are separate.
