@@ -61,17 +61,36 @@ fn wait(rx: &mpsc::Receiver<Value>, kind: &str) -> Value {
 
 #[test]
 fn live_question_binds_original_handle_and_rejects_replay() -> anyhow::Result<()> {
-    run_case(false, false)
+    run_case(Case::Question)
 }
 #[test]
 fn stopping_turn_expires_the_original_question_handle() -> anyhow::Result<()> {
-    run_case(true, false)
+    run_case(Case::StopQuestion)
 }
 #[test]
 fn original_local_command_executes_and_reaches_the_model_continuation() -> anyhow::Result<()> {
-    run_case(false, true)
+    run_case(Case::LocalExec)
 }
-fn run_case(stop: bool, local_execution: bool) -> anyhow::Result<()> {
+#[test]
+fn original_exec_approval_answers_once_and_reaches_real_execution() -> anyhow::Result<()> {
+    run_case(Case::ApproveExec)
+}
+#[test]
+fn stop_expires_exec_approval_without_launching_the_command() -> anyhow::Result<()> {
+    run_case(Case::StopExec)
+}
+#[derive(Clone, Copy)]
+enum Case {
+    Question,
+    StopQuestion,
+    LocalExec,
+    ApproveExec,
+    StopExec,
+}
+fn run_case(case: Case) -> anyhow::Result<()> {
+    let stop = matches!(case, Case::StopQuestion | Case::StopExec);
+    let local_execution = matches!(case, Case::LocalExec | Case::ApproveExec | Case::StopExec);
+    let approval = matches!(case, Case::ApproveExec | Case::StopExec);
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let url = format!("http://{}/v1", listener.local_addr()?);
     listener.set_nonblocking(true)?;
@@ -158,9 +177,13 @@ fn run_case(stop: bool, local_execution: bool) -> anyhow::Result<()> {
                 } else {
                     "printf 'Owned local execution'"
                 };
+                let mut arguments = json!({"cmd":command, "login":false,"max_output_tokens":64});
+                if approval {
+                    arguments["sandbox_permissions"] = "require_escalated".into();
+                    arguments["justification"] = "Owned one-time execution approval".into();
+                }
                 json!({"type":"function_call", "id":"owned-local-item", "call_id":"owned-local-call",
-                       "name":"exec_command", "arguments":json!({"cmd":command,
-                       "login":false,"max_output_tokens":64}).to_string()})
+                       "name":"exec_command", "arguments":arguments.to_string()})
             } else if round == 0 {
                 json!({"type":"function_call","id":"owned-question-item","call_id":"owned-ask-call",
                 "name":"request_user_input","arguments":json!({"questions":[{"id":"owned_field",
@@ -195,7 +218,7 @@ fn run_case(stop: bool, local_execution: bool) -> anyhow::Result<()> {
     let workspace = TempDir::new()?;
     std::fs::write(
         home.path().join("config.toml"),
-        "[features]\nrespect_system_proxy=false\n",
+        "approval_policy=\"on-request\"\napprovals_reviewer=\"user\"\n[features]\nrespect_system_proxy=false\n",
     )?;
     if !local_execution {
         std::fs::write(
@@ -251,6 +274,65 @@ fn run_case(stop: bool, local_execution: bool) -> anyhow::Result<()> {
         ),
         OK
     );
+    let mut approval_id = String::new();
+    let mut approval_closed = !approval;
+    let mut aborted = false;
+    if approval {
+        let prompt = wait(&rx, "approval");
+        if let Some(path) = std::env::var_os("MAICHAT_OWNED_APPROVAL_CAPTURE") {
+            if !stop {
+                std::fs::write(path, serde_json::to_vec_pretty(&prompt)?)?;
+            }
+        }
+        approval_id = prompt["payload"]["id"].as_str().unwrap().to_owned();
+        assert_ne!(approval_id, "owned-local-call");
+        assert_eq!(prompt["payload"]["call_id"], "owned-local-call");
+        let allow = prompt["payload"]["choices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|choice| choice["kind"] == "approve")
+            .unwrap()["key"]
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            send(
+                json!({"command":"pending_approvals","request_id":"owned-reopen-approval","thread_id":thread})
+            ),
+            OK
+        );
+        let reopened = wait(&rx, "approval");
+        assert_eq!(reopened["payload"]["id"], approval_id);
+        if stop {
+            assert_eq!(
+                send(
+                    json!({"command":"interrupt","request_id":"owned-stop-approval","thread_id":thread})
+                ),
+                OK
+            );
+        } else {
+            assert_eq!(
+                send(
+                    json!({"command":"decide_approval","request_id":"owned-bad-choice","thread_id":thread,
+                                  "approval_id":approval_id,"choice_key":"not-offered"})
+                ),
+                OK
+            );
+            loop {
+                let event = rx.recv_timeout(Duration::from_secs(20))?;
+                if event["kind"] == "error" && event["request_id"] == "owned-bad-choice" {
+                    break;
+                }
+            }
+            assert_eq!(
+                send(
+                    json!({"command":"decide_approval","request_id":"owned-allow","thread_id":thread,
+                                  "approval_id":approval_id,"choice_key":allow})
+                ),
+                OK
+            );
+        }
+    }
     if local_execution {
         let mut executed = false;
         let mut answered = false;
@@ -271,12 +353,27 @@ fn run_case(stop: bool, local_execution: bool) -> anyhow::Result<()> {
                     .to_owned(),
             ));
             assert_ne!(event["kind"], "error", "Owned command failed: {event}");
+            if event["kind"] == "approval_closed" && event["payload"] == approval_id {
+                approval_closed = true;
+            }
+            if stop && approval_closed && aborted {
+                break;
+            }
             if event["kind"] != "core_event" {
                 continue;
             }
             captured.push(event.clone());
             let msg = &event["payload"]["msg"];
             assert_ne!(msg["type"], "error", "Owned Core command failed: {msg}");
+            if stop && msg["type"] == "exec_command_begin" {
+                panic!("Denied owned command launched before approval");
+            }
+            if stop && msg["type"] == "turn_aborted" {
+                aborted = true;
+                if approval_closed {
+                    break;
+                }
+            }
             if msg["type"] == "exec_command_end" && msg["call_id"] == "owned-local-call" {
                 assert_eq!(msg["exit_code"], 0, "Owned command result: {msg}");
                 assert!(
@@ -295,10 +392,14 @@ fn run_case(stop: bool, local_execution: bool) -> anyhow::Result<()> {
                 break;
             }
         }
-        assert!(
-            executed && answered,
-            "Owned command did not execute and continue"
-        );
+        if stop {
+            assert!(aborted && approval_closed && !executed);
+        } else {
+            assert!(
+                executed && answered,
+                "Owned command did not execute and continue"
+            );
+        }
         if let Some(path) = std::env::var_os("MAICHAT_OWNED_TOOL_CAPTURE") {
             std::fs::write(path, serde_json::to_vec_pretty(&captured)?)?;
         }
@@ -400,6 +501,27 @@ fn run_case(stop: bool, local_execution: bool) -> anyhow::Result<()> {
         loop {
             let event = rx.recv_timeout(Duration::from_secs(20))?;
             if event["kind"] == "error" && event["request_id"] == "owned-replay" {
+                break;
+            }
+        }
+    }
+    while approval && !approval_closed {
+        let event = rx.recv_timeout(Duration::from_secs(20))?;
+        if event["kind"] == "approval_closed" && event["payload"] == approval_id {
+            approval_closed = true;
+        }
+    }
+    if approval {
+        assert_eq!(
+            send(
+                json!({"command":"decide_approval","request_id":"owned-approval-replay","thread_id":thread,
+                              "approval_id":approval_id,"choice_key":"0"})
+            ),
+            OK
+        );
+        loop {
+            let event = rx.recv_timeout(Duration::from_secs(20))?;
+            if event["kind"] == "error" && event["request_id"] == "owned-approval-replay" {
                 break;
             }
         }

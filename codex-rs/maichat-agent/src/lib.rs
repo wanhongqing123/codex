@@ -5,6 +5,7 @@
 //! or changes process environment. MCP remains owned by the supplied Codex core.
 //! This Rust API is the engine boundary; native ABI and UI mappings are separate.
 
+mod approvals;
 pub mod credentials;
 pub mod history;
 pub mod host_model;
@@ -244,6 +245,26 @@ impl MaichatAgentCommands {
     ) -> Option<codex_core::ReplyTo<codex_protocol::request_user_input::RequestUserInputResponse>>
     {
         self.thread.question_reply(request).await
+    }
+
+    pub async fn exec_approval_reply(
+        &self,
+        request: &codex_protocol::approvals::ExecApprovalRequestEvent,
+    ) -> Option<codex_core::ApprovalReply> {
+        self.thread.exec_approval_reply(request).await
+    }
+    pub async fn patch_approval_reply(
+        &self,
+        request: &codex_protocol::approvals::ApplyPatchApprovalRequestEvent,
+    ) -> Option<codex_core::ApprovalReply> {
+        self.thread.patch_approval_reply(request).await
+    }
+    pub async fn permissions_reply(
+        &self,
+        request: &codex_protocol::request_permissions::RequestPermissionsEvent,
+    ) -> Option<codex_core::ReplyTo<codex_protocol::request_permissions::RequestPermissionsResponse>>
+    {
+        self.thread.permissions_reply(request).await
     }
 
     /// Reads authoritative paginated history on a host worker. Cursors retain

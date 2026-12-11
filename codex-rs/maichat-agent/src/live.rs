@@ -17,6 +17,7 @@ const MAX_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) struct Snapshot<'a> {
     pub items: &'a [HistoryItem],
     pub running_turn: &'a Option<String>,
+    pub history_ready: bool,
 }
 pub(crate) struct LiveProjection {
     owner: ThreadId,
@@ -24,21 +25,24 @@ pub(crate) struct LiveProjection {
     bytes: usize,
     running_turn: Option<String>,
     available: bool,
+    history_ready: bool,
 }
 impl LiveProjection {
-    pub fn new(owner: ThreadId) -> Self {
+    pub fn new(owner: ThreadId, history_ready: bool) -> Self {
         Self {
             owner,
             items: Vec::new(),
             bytes: 0,
             running_turn: None,
             available: true,
+            history_ready,
         }
     }
     pub fn snapshot(&self) -> Option<Snapshot<'_>> {
         self.available.then_some(Snapshot {
             items: &self.items,
             running_turn: &self.running_turn,
+            history_ready: self.history_ready,
         })
     }
     fn clear(&mut self) {
@@ -126,10 +130,15 @@ impl LiveProjection {
             {
                 self.clear();
                 self.running_turn = None;
+                self.history_ready = true;
             }
-            EventMsg::TurnAborted(event) if event.turn_id == self.running_turn => {
+            EventMsg::TurnAborted(event)
+                if event.turn_id.is_none() || event.turn_id == self.running_turn =>
+            {
+                let had_turn = self.running_turn.is_some();
                 self.clear();
                 self.running_turn = None;
+                self.history_ready |= had_turn;
             }
             EventMsg::ItemStarted(event) if event.thread_id == self.owner => {
                 self.replace(&event.turn_id, &event.item, event.started_at_ms, 0)
@@ -200,7 +209,7 @@ mod tests {
     }
     #[test]
     fn snapshot_keeps_original_text_and_ids_without_receipts_or_foreign_items() {
-        let mut projection = LiveProjection::new(owner());
+        let mut projection = LiveProjection::new(owner(), false);
         projection.running_turn = Some("owned-turn".to_owned());
         projection.observe(&started("owned-user", "UserMessage", "Owned input"));
         projection.observe(&started("owned-agent", "AgentMessage", "Owned prefix "));
@@ -237,7 +246,7 @@ mod tests {
     }
     #[test]
     fn over_budget_live_text_is_unavailable_instead_of_a_truncated_baseline() {
-        let mut projection = LiveProjection::new(owner());
+        let mut projection = LiveProjection::new(owner(), false);
         projection.running_turn = Some("owned-turn".to_owned());
         projection.observe(&started("owned-agent", "AgentMessage", "Owned prefix"));
         projection.observe(&EventMsg::AgentMessageContentDelta(

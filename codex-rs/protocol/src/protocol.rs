@@ -819,6 +819,19 @@ pub enum Op {
         start_options: TurnStartOptions,
     },
 
+    /// In-process reply to one bound live callback, never a wire/history command.
+    #[debug("ExecApprovalBound {{ reply_id: {reply_id:?}, decision: {} }}", decision.to_opaque_string())]
+    ExecApprovalBound {
+        reply_id: uuid::Uuid,
+        decision: ReviewDecision,
+    },
+    /// In-process patch decision, scoped to its original live callback.
+    #[debug("PatchApprovalBound {{ reply_id: {reply_id:?}, decision: {} }}", decision.to_opaque_string())]
+    PatchApprovalBound {
+        reply_id: uuid::Uuid,
+        decision: ReviewDecision,
+    },
+
     /// Approve a command execution
     #[debug("ExecApproval {{ id: {id:?}, turn_id: {turn_id:?}, decision: {} }}", decision.to_opaque_string())]
     ExecApproval {
@@ -1126,8 +1139,10 @@ impl Op {
             Self::ReplaceDynamicTools { .. } => "replace_dynamic_tools",
             Self::TurnSettings { .. } => "turn_settings",
             Self::InterAgentCommunication { .. } => "inter_agent_communication",
-            Self::ExecApproval { .. } => "exec_approval",
-            Self::PatchApproval { .. } | Self::CancelPatchApproval { .. } => "patch_approval",
+            Self::ExecApproval { .. } | Self::ExecApprovalBound { .. } => "exec_approval",
+            Self::PatchApproval { .. }
+            | Self::PatchApprovalBound { .. }
+            | Self::CancelPatchApproval { .. } => "patch_approval",
             Self::ResolveElicitation { .. } => "resolve_elicitation",
             Self::DynamicToolResponse { .. } | Self::DynamicToolResult { .. } => {
                 "dynamic_tool_response"

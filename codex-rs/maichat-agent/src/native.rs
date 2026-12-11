@@ -29,6 +29,7 @@ use tokio::sync::mpsc;
 
 use crate::MaichatAgentCommands;
 use crate::MaichatEngine;
+use crate::approvals::Approvals;
 use crate::host_model::MaichatModel;
 use crate::live::LiveProjection;
 pub use crate::native_credentials::CredentialCallback;
@@ -87,6 +88,16 @@ enum Command {
         thread_id: String,
         question_id: String,
         answers: Vec<Vec<String>>,
+    },
+    DecideApproval {
+        request_id: String,
+        thread_id: String,
+        approval_id: String,
+        choice_key: String,
+    },
+    PendingApprovals {
+        request_id: String,
+        thread_id: String,
     },
     PendingQuestions {
         request_id: String,
@@ -200,6 +211,7 @@ struct Session {
     commands: MaichatAgentCommands,
     pump: JoinHandleGuard,
     questions: Arc<Questions>,
+    approvals: Arc<Approvals>,
     live: Arc<tokio::sync::Mutex<LiveProjection>>,
 }
 struct JoinHandleGuard(tokio::task::JoinHandle<()>);
@@ -267,6 +279,7 @@ fn install_session(
     request_id: &str,
     callback: &Arc<Callback>,
     sessions: &mut HashMap<String, Session>,
+    history_ready: bool,
 ) {
     let (commands, mut events) = agent.into_parts();
     let thread_id = commands.thread_id().to_string();
@@ -282,9 +295,12 @@ fn install_session(
     let pending = Arc::clone(&questions);
     let live = Arc::new(tokio::sync::Mutex::new(LiveProjection::new(
         commands.thread_id(),
+        history_ready,
     )));
     let projection = Arc::clone(&live);
     let prompt_commands = commands.clone();
+    let approvals = Arc::new(Approvals::default());
+    let pending_approvals = Arc::clone(&approvals);
     let pump = tokio::spawn(async move {
         let mut watchers: Vec<JoinHandleGuard> = Vec::new();
         while let Ok(event) = events.next_event().await {
@@ -309,6 +325,40 @@ fn install_session(
                     Err(_) => sink.send("error", "", &owner, "question_binding_failed"),
                 }
             }
+            let approval = match &event.msg {
+                codex_protocol::protocol::EventMsg::ExecApprovalRequest(request) => {
+                    pending_approvals.bind_exec(&prompt_commands, request).await
+                }
+                codex_protocol::protocol::EventMsg::ApplyPatchApprovalRequest(request) => {
+                    pending_approvals
+                        .bind_patch(&prompt_commands, request)
+                        .await
+                }
+                codex_protocol::protocol::EventMsg::RequestPermissions(request) => {
+                    pending_approvals
+                        .bind_permissions(&prompt_commands, request)
+                        .await
+                }
+                _ => Ok(None),
+            };
+            match approval {
+                Ok(Some((approval, closed))) => {
+                    sink.send("approval", "", &owner, &approval);
+                    let registry = Arc::clone(&pending_approvals);
+                    let target = Arc::clone(&sink);
+                    let thread = owner.clone();
+                    watchers.push(JoinHandleGuard(tokio::spawn(async move {
+                        closed.await;
+                        registry
+                            .remove_closed_and_publish(&approval.id, || {
+                                target.send("approval_closed", "", &thread, &approval.id)
+                            })
+                            .await;
+                    })));
+                }
+                Ok(None) => (),
+                Err(_) => sink.send("error", "", &owner, "approval_binding_failed"),
+            }
             let mut display = projection.lock().await;
             display.observe(&event.msg);
             if display_event(&event.msg) {
@@ -322,6 +372,7 @@ fn install_session(
             commands,
             pump: JoinHandleGuard(pump),
             questions,
+            approvals,
             live,
         },
     );
@@ -390,7 +441,7 @@ async fn run(
                 let result = engine.start(start).await;
                 match result {
                     Ok(agent) => {
-                        install_session(agent, &request_id, &callback, &mut sessions);
+                        install_session(agent, &request_id, &callback, &mut sessions, false);
                     }
                     _ => callback.send("error", &request_id, "", "session_start_failed"),
                 }
@@ -488,6 +539,39 @@ async fn run(
                     callback.send("error", &request_id, &thread_id, "unknown_thread");
                 }
             }
+            Command::DecideApproval {
+                request_id,
+                thread_id,
+                approval_id,
+                choice_key,
+            } => {
+                if let Some(session) = sessions.get(&thread_id) {
+                    match session.approvals.decide(&approval_id, &choice_key).await {
+                        Ok(()) => callback.send("approval_queued", &request_id, &thread_id, ()),
+                        Err(_) => {
+                            callback.send("error", &request_id, &thread_id, "approval_not_admitted")
+                        }
+                    }
+                } else {
+                    callback.send("error", &request_id, &thread_id, "unknown_thread");
+                }
+            }
+            Command::PendingApprovals {
+                request_id,
+                thread_id,
+            } => {
+                if let Some(session) = sessions.get(&thread_id) {
+                    session
+                        .approvals
+                        .publish_snapshot(|approval| {
+                            callback.send("approval", &request_id, &thread_id, approval)
+                        })
+                        .await;
+                    callback.send("pending_approvals_complete", &request_id, &thread_id, ());
+                } else {
+                    callback.send("error", &request_id, &thread_id, "unknown_thread");
+                }
+            }
             Command::PendingQuestions {
                 request_id,
                 thread_id,
@@ -552,7 +636,9 @@ async fn run(
                     );
                 } else if let Ok(id) = codex_protocol::ThreadId::from_string(&thread_id) {
                     match engine.resume(config.clone(), id).await {
-                        Ok(agent) => install_session(agent, &request_id, &callback, &mut sessions),
+                        Ok(agent) => {
+                            install_session(agent, &request_id, &callback, &mut sessions, true)
+                        }
                         Err(_) => {
                             callback.send("error", &request_id, &thread_id, "session_resume_failed")
                         }
@@ -594,7 +680,7 @@ pub extern "C" fn maichat_codex_abi_version() -> u32 {
 /// Optional ABI3 feature query. Older ABI3 libraries expose only text/interrupt.
 #[unsafe(no_mangle)]
 pub extern "C" fn maichat_codex_capabilities() -> u64 {
-    1 | 2 | 4 | 16 | 64 // text, interrupt, history, questions, live display snapshot
+    1 | 2 | 4 | 8 | 16 | 64 // text, interrupt, history, questions, live display snapshot
 }
 
 pub(crate) fn during_callback<R>(work: impl FnOnce() -> R) -> R {
@@ -619,6 +705,8 @@ fn valid_request(command: &Command) -> bool {
         | Command::Close { request_id, .. }
         | Command::History { request_id, .. }
         | Command::AnswerQuestion { request_id, .. }
+        | Command::DecideApproval { request_id, .. }
+        | Command::PendingApprovals { request_id, .. }
         | Command::PendingQuestions { request_id, .. }
         | Command::LiveSnapshot { request_id, .. }
         | Command::Catalog { request_id, .. }

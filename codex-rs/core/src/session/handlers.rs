@@ -118,6 +118,29 @@ impl PendingDeclines {
             };
             let Some(sub) = next else { break };
             match sub.op.as_protocol() {
+                Some(Op::ExecApprovalBound {
+                    reply_id,
+                    decision: decision @ ReviewDecision::Denied { .. },
+                }) => {
+                    let active = session.active_turn.lock().await;
+                    let Some(turn) = active.as_ref().filter(|turn| {
+                        turn.task
+                            .as_ref()
+                            .is_some_and(|task| task.turn_context.sub_id == active_turn_id)
+                    }) else {
+                        break;
+                    };
+                    if let Some((_, pending)) = turn
+                        .turn_state
+                        .lock()
+                        .await
+                        .take_approval_reply(*reply_id, crate::state::ApprovalReplyKind::Exec)
+                    {
+                        self.push(pending, decision.clone(), submission_dispatch_span(sub));
+                    }
+                    drop(active);
+                    submissions.next().await;
+                }
                 Some(Op::ExecApproval {
                     id,
                     turn_id,
@@ -287,12 +310,32 @@ impl Session {
         decision: ReviewDecision,
         submissions: Option<SubmissionQueue<'_>>,
     ) {
-        let Some((mut pending, active_turn_id)) = self
+        let Some((pending, active_turn_id)) = self
             .take_pending_approval(&approval_id, turn_id.as_deref())
             .await
         else {
             return;
         };
+        self.resolve_claimed_exec_approval(
+            approval_id,
+            turn_id,
+            pending,
+            active_turn_id,
+            decision,
+            submissions,
+        )
+        .await;
+    }
+
+    async fn resolve_claimed_exec_approval(
+        self: &Arc<Self>,
+        approval_id: String,
+        turn_id: Option<String>,
+        mut pending: PendingApproval,
+        active_turn_id: Option<String>,
+        decision: ReviewDecision,
+        submissions: Option<SubmissionQueue<'_>>,
+    ) {
         let decision = pending.validate(decision);
         if matches!(decision, ReviewDecision::Denied { .. })
             && let Some(active_turn_id) = active_turn_id.as_ref()
@@ -337,6 +380,59 @@ impl Session {
                 msg: EventMsg::Warning(WarningEvent { message }),
             })
             .await;
+        }
+        pending.reply(decision);
+    }
+}
+
+impl Session {
+    async fn take_bound_approval(
+        &self,
+        id: uuid::Uuid,
+        kind: crate::state::ApprovalReplyKind,
+    ) -> Option<(String, PendingApproval, Option<String>)> {
+        let active = self.active_turn.lock().await;
+        let turn = active.as_ref()?;
+        let active_id = turn
+            .task
+            .as_ref()
+            .map(|task| task.turn_context.sub_id.clone());
+        let (key, pending) = turn.turn_state.lock().await.take_approval_reply(id, kind)?;
+        Some((key, pending, active_id))
+    }
+    async fn resolve_bound_exec_approval(
+        self: &Arc<Self>,
+        id: uuid::Uuid,
+        decision: ReviewDecision,
+        submissions: Option<SubmissionQueue<'_>>,
+    ) {
+        let Some((key, pending, active_id)) = self
+            .take_bound_approval(id, crate::state::ApprovalReplyKind::Exec)
+            .await
+        else {
+            return;
+        };
+        let turn = Some(pending.turn_id.clone());
+        self.resolve_claimed_exec_approval(key, turn, pending, active_id, decision, submissions)
+            .await;
+    }
+    async fn resolve_bound_patch_approval(
+        self: &Arc<Self>,
+        id: uuid::Uuid,
+        decision: ReviewDecision,
+    ) {
+        let Some((_, mut pending, _)) = self
+            .take_bound_approval(id, crate::state::ApprovalReplyKind::Patch)
+            .await
+        else {
+            return;
+        };
+        let decision = pending.validate(decision);
+        if decision == ReviewDecision::Abort {
+            self.abort_turn_if_active(&pending.turn_id, TurnAbortReason::Interrupted, None)
+                .await;
+        } else {
+            pending.resolve_command(&decision).await;
         }
         pending.reply(decision);
     }
@@ -1041,6 +1137,14 @@ pub(super) async fn submission_loop(
                         crate::PendingAgentMessage::new(communication, sub.message_delivery);
                     inter_agent_communication(&sess, sub.id.clone(), communication, start_options)
                         .await;
+                    false
+                }
+                Op::ExecApprovalBound { reply_id, decision } => {
+                    sess.resolve_bound_exec_approval(reply_id, decision, Some(submissions.as_mut())).await;
+                    false
+                }
+                Op::PatchApprovalBound { reply_id, decision } => {
+                    sess.resolve_bound_patch_approval(reply_id, decision).await;
                     false
                 }
                 Op::ExecApproval {

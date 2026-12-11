@@ -2266,6 +2266,7 @@ fn apply_patch_approval_request_updates_active_turn_snapshot_with_file_change() 
         turn_started(turn_id),
         user_message("apply patch"),
         EventMsg::ApplyPatchApprovalRequest(ApplyPatchApprovalRequestEvent {
+            reply_id: None,
             call_id: "patch-call".into(),
             turn_id: turn_id.to_string(),
             started_at_ms: 1_250,

@@ -16,6 +16,7 @@ use codex_protocol::dynamic_tools::DynamicToolCallResult;
 use codex_rmcp_client::ElicitationResponse;
 use rmcp::model::RequestId;
 use tokio::sync::oneshot;
+use uuid::Uuid;
 
 use super::TurnTokenUsage;
 use crate::agent::types::AgentExecutionGuard;
@@ -166,8 +167,18 @@ impl PendingApproval {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ApprovalReplyKind {
+    Exec,
+    Patch,
+}
+
 struct RegisteredApproval {
     approval: PendingApproval,
+    reply_id: Uuid,
+    reply_kind: ApprovalReplyKind,
+    closed: CancellationToken,
+    bound: bool,
     _timeout_pause: Option<PauseGuard>,
 }
 
@@ -178,12 +189,15 @@ pub(crate) struct ApprovalPrompt<'a> {
     approvals: Weak<PendingApprovals>,
     network_events: Option<&'a async_channel::Sender<Event>>,
     pub(crate) reply: oneshot::Receiver<(ReviewDecision, CommandApproval)>,
+    pub(crate) reply_id: Uuid,
+    pub(crate) closed: CancellationToken,
     turn_id: &'a str,
     approval_id: &'a str,
 }
 
 impl Drop for ApprovalPrompt<'_> {
     fn drop(&mut self) {
+        self.closed.cancel();
         self.reply.close();
         if let Some(approvals) = self.approvals.upgrade() {
             let mut approvals = approvals.lock().unwrap_or_else(PoisonError::into_inner);
@@ -216,7 +230,19 @@ impl TurnState {
         turn_id: &'a str,
         approval_id: &'a str,
     ) -> ApprovalPrompt<'a> {
+        let (reply_id, closed) = {
+            let approvals = self
+                .pending_approvals
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let entry = approvals
+                .get(approval_id)
+                .expect("prompt registered before publication");
+            (entry.reply_id, entry.closed.clone())
+        };
         ApprovalPrompt {
+            reply_id,
+            closed,
             approvals: Arc::downgrade(&self.pending_approvals),
             network_events,
             reply,
@@ -231,17 +257,85 @@ impl TurnState {
         approval: PendingApproval,
         timeout_pause: Option<PauseGuard>,
     ) -> Option<PendingApproval> {
-        self.pending_approvals
+        self.insert_pending_approval_kind(key, approval, timeout_pause, ApprovalReplyKind::Exec)
+    }
+    pub(crate) fn insert_pending_patch_approval(
+        &mut self,
+        key: String,
+        approval: PendingApproval,
+    ) -> Option<PendingApproval> {
+        self.insert_pending_approval_kind(key, approval, None, ApprovalReplyKind::Patch)
+    }
+    fn insert_pending_approval_kind(
+        &mut self,
+        key: String,
+        approval: PendingApproval,
+        timeout_pause: Option<PauseGuard>,
+        kind: ApprovalReplyKind,
+    ) -> Option<PendingApproval> {
+        let previous = self
+            .pending_approvals
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(
                 key,
                 RegisteredApproval {
                     approval,
+                    reply_id: Uuid::new_v4(),
+                    reply_kind: kind,
+                    closed: CancellationToken::new(),
+                    bound: false,
                     _timeout_pause: timeout_pause,
                 },
-            )
-            .map(|entry| entry.approval)
+            );
+        if let Some(entry) = &previous {
+            entry.closed.cancel();
+        }
+        previous.map(|entry| entry.approval)
+    }
+    pub(crate) fn bind_approval_reply(
+        &self,
+        key: &str,
+        turn_id: &str,
+        reply_id: Uuid,
+        kind: ApprovalReplyKind,
+    ) -> Option<CancellationToken> {
+        let mut approvals = self
+            .pending_approvals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let entry = approvals.get_mut(key)?;
+        if entry.reply_id != reply_id
+            || entry.reply_kind != kind
+            || entry.approval.turn_id != turn_id
+            || entry.bound
+            || entry.closed.is_cancelled()
+            || entry.approval.sender.is_closed()
+        {
+            return None;
+        }
+        entry.bound = true;
+        Some(entry.closed.clone())
+    }
+    pub(crate) fn take_approval_reply(
+        &mut self,
+        id: Uuid,
+        kind: ApprovalReplyKind,
+    ) -> Option<(String, PendingApproval)> {
+        let mut approvals = self
+            .pending_approvals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let key = approvals.iter().find_map(|(key, entry)| {
+            (entry.reply_id == id
+                && entry.reply_kind == kind
+                && entry.bound
+                && !entry.closed.is_cancelled()
+                && !entry.approval.sender.is_closed())
+            .then(|| key.clone())
+        })?;
+        let entry = approvals.remove(&key)?;
+        Some((key, entry.approval))
     }
 
     fn remove_pending_approval(

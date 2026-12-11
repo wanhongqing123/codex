@@ -18,7 +18,8 @@ extern "C" {
  */
 uint32_t maichat_codex_abi_version(void);
 /* Optional ABI3 feature query: bit0 text send, bit1 interrupt, bit2 history,
- * bit4 live questions, bit6 current-turn display snapshot. Unknown bits must be ignored.
+ * bit3 live approvals, bit4 live questions, bit6 current-turn display snapshot.
+ * Unknown bits must be ignored.
  * Missing export on an older library means only bits0/1 are available. */
 uint64_t maichat_codex_capabilities(void);
 typedef void (*maichat_codex_event_callback)(const uint8_t*, size_t, void*);
@@ -48,12 +49,19 @@ int32_t maichat_codex_engine_create(const uint8_t* json, size_t length,
  * interrupt(request_id,thread_id), close(request_id,thread_id),
  * history(request_id,thread_id,cursor|null,limit1..150),
  * catalog(request_id,cursor|null), resume(request_id,thread_id),
+ * pending_approvals(request_id,thread_id),
+ * decide_approval(request_id,thread_id,approval_id,choice_key),
  * pending_questions(request_id,thread_id),
  * answer_question(request_id,thread_id,question_id,answers:string[][]).
  * live_snapshot(request_id,thread_id) publishes a bounded current-turn display
  * baseline under the same fence as Core events. Discard Core deltas preceding
  * that response, install its display values, then consume subsequent deltas.
  * It never replays input receipts, terminal outcomes or permission authority.
+ * Approval IDs bind original live Core callbacks once, never serialized history.
+ * Only offered choice keys are accepted; queued is not execution success.
+ * approval_closed withdraws the control after answer, Stop or cancellation.
+ * Snapshots expose history_ready=false for a new unpersisted thread; wait for
+ * actual stored history instead of turning a missing store into empty success.
  * Question IDs bind original live Core reply handles; call IDs or stored
  * history cannot recreate them. Answers follow original field order. A
  * question_closed event revokes its UI form; unknown/replayed answers fail.

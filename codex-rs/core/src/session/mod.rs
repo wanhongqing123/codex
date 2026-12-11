@@ -278,6 +278,7 @@ pub(crate) mod submission;
 pub(crate) use reasoning_effort::RequestEffortUsage;
 pub(crate) use submission::Submission;
 use submission::SubmissionOp;
+pub(crate) mod approval_reply;
 mod cloud_plugins;
 mod input_origin;
 mod input_queue;
@@ -3627,7 +3628,8 @@ impl Session {
             .as_ref()
             .map(PluginCommandAttribution::serialized_fields)
             .unzip();
-        let request = ExecApprovalRequestEvent {
+        let mut request = ExecApprovalRequestEvent {
+            reply_id: None,
             model_context: Some(model_context),
             kind,
             call_id,
@@ -3728,9 +3730,16 @@ impl Session {
         }
 
         let _user_wait = self.start_user_wait_timing(turn_context, user_wait_owner.as_deref());
+        request.reply_id = Some(prompt.reply_id);
         self.send_event(turn_context, EventMsg::ExecApprovalRequest(request))
             .await;
-        let Ok((decision, command)) = (&mut prompt.reply).await else {
+        let closed = prompt.closed.clone();
+        let response = tokio::select! {
+            biased;
+            () = closed.cancelled() => return ReviewDecision::Abort,
+            response = &mut prompt.reply => response,
+        };
+        let Ok((decision, command)) = response else {
             return ReviewDecision::Abort;
         };
         if let Some(owner) = command_approval {
@@ -3756,12 +3765,12 @@ impl Session {
         // Add the tx_approve callback to the map before sending the request.
         let (tx_approve, rx_approve) = oneshot::channel();
         let approval_id = call_id.clone();
-        let prev_entry = {
+        let (prev_entry, mut prompt) = {
             let mut active = self.active_turn.lock().await;
             match active.as_mut() {
                 Some(at) => {
                     let mut ts = at.turn_state.lock().await;
-                    ts.insert_pending_approval(
+                    let prev = ts.insert_pending_patch_approval(
                         approval_id.clone(),
                         PendingApproval {
                             sender: tx_approve,
@@ -3769,10 +3778,12 @@ impl Session {
                             turn_id: turn_context.sub_id.clone(),
                             command: Default::default(),
                         },
-                        /*timeout_pause*/ None,
-                    )
+                    );
+                    let prompt =
+                        ts.track_prompt(None, rx_approve, &turn_context.sub_id, &approval_id);
+                    (prev, prompt)
                 }
-                None => None,
+                None => return ReviewDecision::Abort,
             }
         };
         if prev_entry.is_some() {
@@ -3780,6 +3791,7 @@ impl Session {
         }
 
         let event = EventMsg::ApplyPatchApprovalRequest(ApplyPatchApprovalRequestEvent {
+            reply_id: Some(prompt.reply_id),
             call_id,
             turn_id: turn_context.sub_id.clone(),
             started_at_ms: now_unix_timestamp_ms(),
@@ -3789,10 +3801,12 @@ impl Session {
         });
         let _user_wait = self.start_user_wait_timing(turn_context, user_wait_owner.as_deref());
         self.send_event(turn_context, event).await;
-        rx_approve
-            .await
-            .map(|(decision, _)| decision)
-            .unwrap_or(ReviewDecision::Abort)
+        let closed = prompt.closed.clone();
+        tokio::select! {
+            biased;
+            () = closed.cancelled() => ReviewDecision::Abort,
+            response = &mut prompt.reply => response.map(|(decision, _)| decision).unwrap_or(ReviewDecision::Abort),
+        }
     }
 
     pub(crate) async fn request_permissions_for_environment(

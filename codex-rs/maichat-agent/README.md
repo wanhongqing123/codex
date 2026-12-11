@@ -154,3 +154,19 @@ before the snapshot response, install that baseline, then consume later deltas.
 Durable history still uses the original store and cursors. The ordinary Rust
 Core event endpoint is unchanged; the private native UI adapter omits unused
 raw model/reasoning/hook streams and output deltas from its GUI-bound callbacks.
+
+
+Live approvals (native capability bit3) bind original Core callbacks for command
+execution, file changes and permission requests. Command/patch callbacks carry a
+process-local nonce omitted from serialization; binding is one-time and Core
+claims that exact nonce before applying its existing policy. Same-call/same-turn
+retries cannot inherit a stale decision. Unused handles release the original
+wait; Stop and cancellation withdraw the control. Native metadata is bounded to
+64 prompts with256KiB summaries. Offered opaque choice keys select original Core
+decisions; neither UI metadata nor stored history can construct a grant.
+
+Owned controls exercise actual command approval through native dispatch, real
+execution and the next supplier request, invalid-choice retry, replay rejection
+and Stop before execution. Core additionally tests serialized-history rejection,
+duplicate binding, same-turn callback replacement and abandoned-handle release.
+These controls do not claim physical-platform or user-window acceptance.

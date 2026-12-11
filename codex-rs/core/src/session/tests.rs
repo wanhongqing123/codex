@@ -17,6 +17,8 @@ mod network_policy_tests;
 #[path = "notification_tests.rs"]
 mod notification_tests;
 
+#[path = "approval_reply_tests.rs"]
+mod approval_reply_tests;
 #[path = "patch_approval_tests.rs"]
 mod patch_approval_tests;
 
