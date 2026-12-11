@@ -29,7 +29,7 @@ credential behavior outside this entry is retained.
 
 The current fork supports Responses wire protocol; other MaiChat model protocols
 are rejected explicitly. This native API does not yet constitute a completed
-MaiChat UI adapter, approval/question bridge or target-device acceptance.
+MaiChat UI adapter, approval bridge or target-device acceptance.
 The existing `native-library-probe` remains the historical app-server feasibility
 probe and is not used by this entry point. No process stdio, signal handler or
 process environment is changed by this crate.
@@ -105,3 +105,20 @@ Display snapshots omit raw tool fields, private paths and reasoning. Optional
 `maichat_codex_capabilities` bit2 advertises history without breaking older ABI3
 libraries. The owned supplier turn control reads two actual store pages and
 checks original IDs/cursor progress; no extra model request is made by history.
+
+Live questions bind Core's original `ReplyTo<RequestUserInputResponse>` once.
+The adapter retains only bounded UI metadata and that original handle, not a
+second permission state machine. Original reply UUIDs are distinct from model
+call IDs; serialized history cannot reconstruct them. Answering, Stop and
+withdrawal follow Core's own submission and cancellation rules. Reopening a
+view can query current live metadata; replayed and expired replies fail.
+
+`catalog` reads the same original thread store (100 metadata rows per page),
+without exposing rollout paths. `resume` checks the host route and loads Core's
+`load_latest_model_context`, which supports native Paginated threads; the legacy
+full-history read intentionally rejects those threads. Core acquires and
+revalidates the original writer during startup. The owned supplier test covers
+close/resume and subsequent original history reads without another model call.
+Native live-question tests cover answer/continuation, reopening metadata, bad
+field count, replay rejection and Stop expiry. Product UI/approvals/tool executor
+and target-device acceptance remain separate work.

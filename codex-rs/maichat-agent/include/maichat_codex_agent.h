@@ -17,7 +17,8 @@ extern "C" {
  * A view switch detaches its binding; it does not destroy the account engine.
  */
 uint32_t maichat_codex_abi_version(void);
-/* Optional ABI3 feature query: bit0 text send, bit1 interrupt, bit2 history.
+/* Optional ABI3 feature query: bit0 text send, bit1 interrupt, bit2 history,
+ * bit4 live questions. Unknown bits must be ignored.
  * Missing export on an older library means only bits0/1 are available. */
 uint64_t maichat_codex_capabilities(void);
 typedef void (*maichat_codex_event_callback)(const uint8_t*, size_t, void*);
@@ -45,7 +46,15 @@ int32_t maichat_codex_engine_create(const uint8_t* json, size_t length,
     uint64_t* handle);
 /* Commands: start(request_id), send(request_id,thread_id,text),
  * interrupt(request_id,thread_id), close(request_id,thread_id),
- * history(request_id,thread_id,cursor|null,limit1..150).
+ * history(request_id,thread_id,cursor|null,limit1..150),
+ * catalog(request_id,cursor|null), resume(request_id,thread_id),
+ * pending_questions(request_id,thread_id),
+ * answer_question(request_id,thread_id,question_id,answers:string[][]).
+ * Question IDs bind original live Core reply handles; call IDs or stored
+ * history cannot recreate them. Answers follow original field order. A
+ * question_closed event revokes its UI form; unknown/replayed answers fail.
+ * Catalog metadata excludes backend paths. Resume reads original store state
+ * and rejects another provider/model; UI snapshots are never replay input.
  * New native sessions use Core's original paginated history mode. No old thread
  * is silently migrated. History pages retain original item IDs and store cursors;
  * private reasoning/paths/tool fields are excluded from display snapshots.

@@ -267,6 +267,44 @@ fn direct_supplier_stream_uses_only_maichat_host_credentials() -> anyhow::Result
     if let Some(path) = std::env::var_os("MAICHAT_OWNED_HISTORY_CAPTURE") {
         std::fs::write(path, serde_json::to_vec_pretty(&vec![first, second])?)?;
     }
+    assert_eq!(
+        send(json!({"command":"catalog","request_id":"owned-catalog","cursor":null})),
+        OK
+    );
+    let catalog = wait(&rx, "catalog");
+    assert!(
+        catalog["payload"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == thread)
+    );
+    assert_eq!(
+        send(json!({"command":"close","request_id":"owned-close-for-resume","thread_id":thread})),
+        OK
+    );
+    wait(&rx, "session_closed");
+    assert_eq!(
+        send(json!({"command":"resume","request_id":"owned-resume","thread_id":thread})),
+        OK
+    );
+    let resumed = wait(&rx, "session_started");
+    assert_eq!(resumed["thread_id"], thread);
+    assert_eq!(
+        send(
+            json!({"command":"history","request_id":"owned-resumed-history","thread_id":thread,"cursor":null,"limit":10})
+        ),
+        OK
+    );
+    let restored = wait(&rx, "history_page");
+    assert_eq!(restored["payload"]["items"].as_array().unwrap().len(), 2);
+    assert!(
+        restored["payload"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["item"]["id"] == "owned-answer")
+    );
     observed_rx.recv_timeout(Duration::from_secs(2))?;
     assert_eq!(maichat_codex_engine_destroy(handle, 15000), OK);
     cleanup.handle = 0;

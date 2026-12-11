@@ -10,6 +10,7 @@ pub mod history;
 pub mod host_model;
 pub mod native;
 mod native_credentials;
+mod questions;
 
 use std::sync::Arc;
 
@@ -77,6 +78,78 @@ impl MaichatEngine {
         Ok(Self {
             manager: Arc::new(manager),
         })
+    }
+
+    /// Catalog reads stay with the original account-scoped store. The native
+    /// adapter strips backend paths before publishing display metadata.
+    pub async fn catalog(
+        &self,
+        cursor: Option<String>,
+    ) -> anyhow::Result<codex_thread_store::ThreadPage> {
+        use codex_thread_store::{ListThreadsParams, SortDirection, ThreadSortKey};
+        Ok(self
+            .manager
+            .thread_store()
+            .list_threads(ListThreadsParams {
+                included_thread_ids: None,
+                page_size: 100,
+                cursor,
+                sort_key: ThreadSortKey::UpdatedAt,
+                sort_direction: SortDirection::Desc,
+                allowed_sources: vec![codex_protocol::protocol::SessionSource::Custom(
+                    "maichat".to_owned(),
+                )],
+                model_providers: Some(vec!["maichat".to_owned()]),
+                cwd_filters: None,
+                section: None,
+                project_id: None,
+                archived: false,
+                search_term: None,
+                relation_filter: None,
+                use_state_db_only: true,
+            })
+            .await?)
+    }
+
+    /// Replays the original store snapshot. Core revalidates it after acquiring
+    /// the writer; a cached UI history page is never supplied as replay state.
+    pub async fn resume(
+        &self,
+        config: codex_core::config::Config,
+        id: ThreadId,
+    ) -> anyhow::Result<MaichatAgent> {
+        use codex_thread_store::{LoadThreadHistoryParams, ReadThreadParams};
+        let store = self.manager.thread_store();
+        let metadata = store
+            .read_thread(ReadThreadParams {
+                thread_id: id,
+                include_archived: false,
+                include_history: false,
+            })
+            .await?;
+        anyhow::ensure!(
+            metadata.model_provider == config.model_provider_id
+                && metadata
+                    .model
+                    .as_ref()
+                    .is_none_or(|model| config.model.as_ref() == Some(model)),
+            "Saved model configuration does not match the host route"
+        );
+        let history = store
+            .load_latest_model_context(LoadThreadHistoryParams {
+                thread_id: id,
+                include_archived: false,
+            })
+            .await?;
+        let mut options = StartThreadOptions::new(config);
+        options.initial_history =
+            codex_history::InitialHistory::Resumed(codex_history::ResumedHistory {
+                conversation_id: id,
+                history: Arc::new(history.items),
+                history_revision: history.revision,
+                rollout_path: None,
+            });
+        Ok(MaichatAgent::start(Arc::clone(&self.manager), options).await?)
     }
 
     pub async fn shutdown_all(&self, timeout: std::time::Duration) -> bool {
@@ -160,6 +233,16 @@ impl MaichatAgentCommands {
         request: codex_protocol::turn_input::TurnInputRequest,
     ) -> CodexResult<codex_protocol::turn_input::TurnInputSubmission> {
         self.thread.start_or_steer_turn(request).await
+    }
+
+    /// Bind only the original, still-live Core prompt. Historical/serialized
+    /// prompts carry no reply handle and cannot be answered through this API.
+    pub async fn question_reply(
+        &self,
+        request: &codex_protocol::request_user_input::RequestUserInputEvent,
+    ) -> Option<codex_core::ReplyTo<codex_protocol::request_user_input::RequestUserInputResponse>>
+    {
+        self.thread.question_reply(request).await
     }
 
     /// Reads authoritative paginated history on a host worker. Cursors retain

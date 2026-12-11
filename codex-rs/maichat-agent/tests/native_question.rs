@@ -1,0 +1,338 @@
+use codex_maichat_agent::native::*;
+use serde_json::{Value, json};
+use std::ffi::c_void;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::mpsc;
+use std::time::Duration;
+use tempfile::TempDir;
+
+struct Cleanup {
+    handle: u64,
+    context: Option<Box<mpsc::Sender<Value>>>,
+}
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        if self.handle != 0 && maichat_codex_engine_destroy(self.handle, 15000) != OK {
+            // On a failed shutdown the ABI still owns a borrowed context.
+            // Keep this owned test context live rather than create a false UAF.
+            if let Some(context) = self.context.take() {
+                let _ = Box::leak(context);
+            }
+        }
+    }
+}
+
+unsafe extern "C" fn receive(bytes: *const u8, len: usize, ctx: *mut c_void) {
+    let sender = unsafe { &*(ctx as *const mpsc::Sender<Value>) };
+    let bytes = unsafe { std::slice::from_raw_parts(bytes, len) };
+    let _ = sender.send(serde_json::from_slice(bytes).unwrap());
+}
+unsafe extern "C" fn credential(
+    generation: u64,
+    _: u32,
+    out: *mut u8,
+    capacity: usize,
+    written: *mut usize,
+    _: *mut c_void,
+) -> i32 {
+    if generation != 77 {
+        return 2;
+    }
+    let key = b"owned-host-model-key";
+    if capacity < key.len() {
+        return 1;
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(key.as_ptr(), out, key.len());
+        *written = key.len();
+    }
+    0
+}
+fn wait(rx: &mpsc::Receiver<Value>, kind: &str) -> Value {
+    loop {
+        let value = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert_ne!(value["kind"], "error", "owned backend error: {value}");
+        if value["kind"] == kind {
+            return value;
+        }
+    }
+}
+
+#[test]
+fn live_question_binds_original_handle_and_rejects_replay() -> anyhow::Result<()> {
+    run_case(false)
+}
+#[test]
+fn stopping_turn_expires_the_original_question_handle() -> anyhow::Result<()> {
+    run_case(true)
+}
+fn run_case(stop: bool) -> anyhow::Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let url = format!("http://{}/v1", listener.local_addr()?);
+    listener.set_nonblocking(true)?;
+    let (observed_tx, observed_rx) = mpsc::channel();
+    let server = std::thread::spawn(move || -> anyhow::Result<()> {
+        for round in 0..if stop { 1 } else { 2 } {
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        anyhow::ensure!(
+                            std::time::Instant::now() < deadline,
+                            "owned HTTP accept deadline"
+                        );
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            };
+            stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+            let mut bytes = Vec::new();
+            let mut buffer = [0_u8; 8192];
+            let split = loop {
+                let count = stream.read(&mut buffer)?;
+                anyhow::ensure!(count > 0, "request ended before headers");
+                bytes.extend_from_slice(&buffer[..count]);
+                anyhow::ensure!(bytes.len() < 1024 * 1024, "owned request budget");
+                if let Some(end) = bytes.windows(4).position(|v| v == b"\r\n\r\n") {
+                    break end + 4;
+                }
+            };
+            let headers = String::from_utf8(bytes[..split].to_vec())?;
+            anyhow::ensure!(
+                headers.starts_with("POST /v1/responses "),
+                "unexpected owned model route"
+            );
+            let length = headers
+                .lines()
+                .find_map(|line| {
+                    line.split_once(':').and_then(|(key, value)| {
+                        key.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                })
+                .ok_or_else(|| anyhow::anyhow!("owned request content-length missing"))?;
+            while bytes.len() - split < length {
+                let count = stream.read(&mut buffer)?;
+                anyhow::ensure!(count > 0, "request body ended");
+                bytes.extend_from_slice(&buffer[..count]);
+            }
+            let auth = headers.lines().find_map(|line| {
+                line.split_once(':')
+                    .filter(|(key, _)| key.eq_ignore_ascii_case("authorization"))
+                    .map(|(_, value)| value.trim().to_owned())
+            });
+            anyhow::ensure!(
+                auth.as_deref() == Some("Bearer owned-host-model-key"),
+                "host model credential was not used"
+            );
+            let body = std::str::from_utf8(&bytes[split..split + length])?;
+            let parsed: Value = serde_json::from_str(body)?;
+            anyhow::ensure!(parsed["model"] == "owned-model", "model route changed");
+            anyhow::ensure!(
+                !body.contains("owned-host-model-key") && !body.contains("owned-legacy-codex-key"),
+                "credential leaked into model body"
+            );
+            if round == 1 {
+                anyhow::ensure!(
+                    body.contains("Owned selected"),
+                    "Original question answer missing from model continuation"
+                );
+            }
+            let item = if round == 0 {
+                json!({"type":"function_call","id":"owned-question-item","call_id":"owned-ask-call",
+                "name":"request_user_input","arguments":json!({"questions":[{"id":"owned_field",
+                "header":"Owned", "question":"Choose an owned option", "options":[
+                    {"label":"Owned selected","description":"Owned first option"},
+                    {"label":"Owned other","description":"Owned second option"}]}]}).to_string()})
+            } else {
+                json!({"type":"message","role":"assistant","id":"owned-answer","content":[{"type":"output_text","text":"Owned question continuation"}]})
+            };
+            let events = [
+                json!({"type":"response.created","response":{"id":"owned-response"}}),
+                json!({"type":"response.output_item.done","item":item}),
+                json!({"type":"response.completed","response":{"id":"owned-response","usage":{"input_tokens":0,"input_tokens_details":null,"output_tokens":0,"output_tokens_details":null,"total_tokens":0}}}),
+            ];
+            let sse = events
+                .into_iter()
+                .map(|value| format!("data: {value}\n\n"))
+                .collect::<String>();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse.len(),
+                sse
+            )?;
+            stream.flush()?;
+            observed_tx.send(())?;
+        }
+        Ok(())
+    });
+    let home = TempDir::new()?;
+    let workspace = TempDir::new()?;
+    std::fs::write(
+        home.path().join("config.toml"),
+        "[features]\nrespect_system_proxy=false\ndefault_mode_request_user_input=true\n",
+    )?;
+    std::fs::write(
+        home.path().join("environments.toml"),
+        "default=\"none\"\ninclude_local=false\n",
+    )?;
+    let legacy = r#"{"OPENAI_API_KEY":"owned-legacy-codex-key"}"#;
+    std::fs::write(home.path().join("auth.json"), legacy)?;
+    let options = serde_json::to_vec(
+        &json!({"storage_directory":home.path(),"workspace":workspace.path(),"account_generation":77,"model":{"id":"owned-model","base_url":url,"wire_api":"responses"}}),
+    )?;
+    let (tx, rx) = mpsc::channel::<Value>();
+    let tx = Box::new(tx);
+    let ctx = (&*tx as *const mpsc::Sender<Value>)
+        .cast_mut()
+        .cast::<c_void>();
+    let mut handle = 0;
+    assert_eq!(
+        unsafe {
+            maichat_codex_engine_create(
+                options.as_ptr(),
+                options.len(),
+                Some(receive),
+                ctx,
+                Some(credential),
+                std::ptr::null_mut(),
+                &mut handle,
+            )
+        },
+        OK
+    );
+    let mut cleanup = Cleanup {
+        handle,
+        context: Some(tx),
+    };
+    wait(&rx, "ready");
+    let send = |value: Value| {
+        let bytes = serde_json::to_vec(&value).unwrap();
+        unsafe { maichat_codex_engine_dispatch(handle, bytes.as_ptr(), bytes.len()) }
+    };
+    assert_eq!(
+        send(json!({"command":"start","request_id":"owned-start"})),
+        OK
+    );
+    let started = wait(&rx, "session_started");
+    let thread = started["thread_id"].as_str().unwrap();
+    assert_eq!(
+        send(
+            json!({"command":"send","request_id":"owned-input","thread_id":thread,"text":"Owned native model prompt"})
+        ),
+        OK
+    );
+    let question = wait(&rx, "question");
+    if !stop {
+        if let Some(path) = std::env::var_os("MAICHAT_OWNED_QUESTION_CAPTURE") {
+            std::fs::write(path, serde_json::to_vec_pretty(&question)?)?;
+        }
+    }
+    let question_id = question["payload"]["id"].as_str().unwrap();
+    assert!(!question_id.is_empty());
+    assert_ne!(question_id, "owned-ask-call");
+    assert_eq!(question["payload"]["call_id"], "owned-ask-call");
+    assert_eq!(question["payload"]["questions"][0]["id"], "owned_field");
+    assert_eq!(
+        send(
+            json!({"command":"pending_questions","request_id":"owned-reopen", "thread_id":thread})
+        ),
+        OK
+    );
+    let repeated = wait(&rx, "question");
+    assert_eq!(repeated["payload"]["id"], question_id);
+    assert_eq!(repeated["request_id"], "owned-reopen");
+    if stop {
+        assert_eq!(
+            send(json!({"command":"interrupt", "request_id":"owned-stop", "thread_id":thread})),
+            OK
+        );
+        let mut aborted = false;
+        let mut closed = false;
+        while !aborted || !closed {
+            let event = rx.recv_timeout(Duration::from_secs(20))?;
+            assert_ne!(event["kind"], "error", "Owned stop failed: {event}");
+            if event["kind"] == "question_closed" {
+                assert_eq!(event["payload"], question_id);
+                closed = true;
+            }
+            if event["kind"] == "core_event" && event["payload"]["msg"]["type"] == "turn_aborted" {
+                aborted = true;
+            }
+        }
+    } else {
+        assert_eq!(
+            send(
+                json!({"command":"answer_question","request_id":"owned-invalid", "thread_id":thread,
+                          "question_id":question_id,"answers":[]})
+            ),
+            OK
+        );
+        loop {
+            let event = rx.recv_timeout(Duration::from_secs(20))?;
+            if event["kind"] == "error" && event["request_id"] == "owned-invalid" {
+                break;
+            }
+        }
+        assert_eq!(
+            send(
+                json!({"command":"answer_question","request_id":"owned-answer-input", "thread_id":thread,
+                          "question_id":question_id,"answers":[["Owned selected"]]})
+            ),
+            OK
+        );
+        let mut completed = false;
+        let mut answered = false;
+        let mut closed = false;
+        while !completed || !closed {
+            let event = rx.recv_timeout(Duration::from_secs(20))?;
+            assert_ne!(event["kind"], "error", "Owned answer failed: {event}");
+            if event["kind"] == "question_closed" {
+                assert_eq!(event["payload"], question_id);
+                closed = true;
+            }
+            if event["kind"] == "core_event" {
+                let msg = &event["payload"]["msg"];
+                assert_ne!(msg["type"], "error", "Owned Core failed: {msg}");
+                if msg["type"] == "agent_message" && msg["message"] == "Owned question continuation"
+                {
+                    answered = true;
+                }
+                if msg["type"] == "task_complete" {
+                    assert!(msg["error"].is_null());
+                    completed = true;
+                }
+            }
+        }
+        assert!(answered);
+    }
+    assert_eq!(
+        send(
+            json!({"command":"answer_question","request_id":"owned-replay", "thread_id":thread,
+                          "question_id":question_id,"answers":[["Owned selected"]]})
+        ),
+        OK
+    );
+    loop {
+        let event = rx.recv_timeout(Duration::from_secs(20))?;
+        if event["kind"] == "error" && event["request_id"] == "owned-replay" {
+            break;
+        }
+    }
+    observed_rx.recv_timeout(Duration::from_secs(2))?;
+    assert_eq!(maichat_codex_engine_destroy(handle, 15000), OK);
+    cleanup.handle = 0;
+    server
+        .join()
+        .map_err(|_| anyhow::anyhow!("owned HTTP worker panicked"))??;
+    assert_eq!(
+        std::fs::read_to_string(home.path().join("auth.json"))?,
+        legacy
+    );
+    Ok(())
+}
