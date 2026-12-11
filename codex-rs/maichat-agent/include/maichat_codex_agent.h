@@ -18,7 +18,8 @@ extern "C" {
  */
 uint32_t maichat_codex_abi_version(void);
 /* Optional ABI3 feature query: bit0 text send, bit1 interrupt, bit2 history,
- * bit3 live approvals, bit4 live questions, bit6 current-turn display snapshot.
+ * bit3 live approvals, bit4 live questions, bit5 explicit tool fields,
+ * bit6 current-turn display snapshot.
  * Unknown bits must be ignored.
  * Missing export on an older library means only bits0/1 are available. */
 uint64_t maichat_codex_capabilities(void);
@@ -49,6 +50,7 @@ int32_t maichat_codex_engine_create(const uint8_t* json, size_t length,
  * interrupt(request_id,thread_id), close(request_id,thread_id),
  * history(request_id,thread_id,cursor|null,limit1..150),
  * catalog(request_id,cursor|null), resume(request_id,thread_id),
+ * tool_field(request_id,thread_id,turn_id,item_id,field,cursor|null,max_bytes256..32768),
  * pending_approvals(request_id,thread_id),
  * decide_approval(request_id,thread_id,approval_id,choice_key),
  * pending_questions(request_id,thread_id),
@@ -70,6 +72,9 @@ int32_t maichat_codex_engine_create(const uint8_t* json, size_t length,
  * New native sessions use Core's original paginated history mode. No old thread
  * is silently migrated. History pages retain original item IDs and store cursors;
  * private reasoning/paths/tool fields are excluded from display snapshots.
+ * Explicit tool_field reads use original stored item/turn IDs. Fields are input,
+ * working_directory, output, error. Cursor continuations bind the original
+ * thread/turn/item/field/revision; changed items require a fresh read.
  * Inputs are copied and bounded to64KiB; queue capacity64. Retry only busy or
  * invalid calls known not queued. Status0 is not model/turn completion.
  * Original backend events carry their real thread/message/item identities.

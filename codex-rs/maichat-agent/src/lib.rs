@@ -13,6 +13,7 @@ mod live;
 pub mod native;
 mod native_credentials;
 mod questions;
+pub mod tools;
 
 use std::sync::Arc;
 
@@ -297,6 +298,55 @@ impl MaichatAgentCommands {
             })
             .await?;
         history::project(page)
+    }
+
+    /// Explicit UI expansion only. Uses the same authoritative store and worker;
+    /// exact item lookup requires its original turn, never a guessed call ID.
+    pub async fn tool_field(
+        &self,
+        turn_id: String,
+        item_id: String,
+        field: tools::ToolField,
+        cursor: Option<String>,
+        max_bytes: usize,
+    ) -> anyhow::Result<tools::ToolPage> {
+        use codex_thread_store::{ItemSortKey, ListItemsParams, SortDirection};
+        anyhow::ensure!(
+            !turn_id.is_empty()
+                && turn_id.len() <= 256
+                && !item_id.is_empty()
+                && item_id.len() <= 256,
+            "Invalid tool target"
+        );
+        let mut page = self
+            .manager
+            .thread_store()
+            .list_items(ListItemsParams {
+                item_ids: Some(vec![item_id.clone()]),
+                thread_id: self.thread_id,
+                turn_id: Some(turn_id.clone()),
+                include_archived: false,
+                position: None,
+                page_size: 1,
+                sort_direction: SortDirection::Desc,
+                sort_key: ItemSortKey::CreatedAtOrdinal,
+                after_updated_at_ordinal: None,
+                before_updated_at_ordinal: None,
+            })
+            .await?;
+        anyhow::ensure!(page.items.len() == 1, "Tool target unavailable");
+        let row = page.items.remove(0);
+        anyhow::ensure!(
+            row.item_id == item_id && row.turn_id == turn_id,
+            "Tool target mismatch"
+        );
+        tools::project(
+            &self.thread_id.to_string(),
+            row,
+            field,
+            cursor.as_deref(),
+            max_bytes,
+        )
     }
 
     /// Interrupts only this engine session, without terminating the host.

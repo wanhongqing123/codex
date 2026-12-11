@@ -526,6 +526,56 @@ fn run_case(case: Case) -> anyhow::Result<()> {
             }
         }
     }
+    if local_execution && !stop {
+        assert_eq!(
+            send(
+                json!({"command":"history","request_id":"owned-tool-history",
+            "thread_id":thread,"cursor":null,"limit":150})
+            ),
+            OK
+        );
+        let history = wait(&rx, "history_page");
+        let tool = history["payload"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["item"]["type"] == "CommandExecution")
+            .expect("original stored tool");
+        let turn_id = tool["turn_id"].as_str().unwrap();
+        let item_id = tool["item"]["id"].as_str().unwrap();
+        assert_eq!(
+            send(
+                json!({"command":"tool_field","request_id":"owned-tool-field",
+            "thread_id":thread,"turn_id":turn_id,"item_id":item_id,"field":"output",
+            "cursor":null,"max_bytes":256})
+            ),
+            OK
+        );
+        let page = wait(&rx, "tool_page");
+        assert_eq!(page["payload"]["message_id"], item_id);
+        assert_eq!(page["payload"]["turn_id"], turn_id);
+        assert!(
+            page["payload"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Owned local execution")
+        );
+        assert!(page["payload"]["next_cursor"].is_null());
+        assert_eq!(
+            send(
+                json!({"command":"tool_field","request_id":"owned-wrong-turn",
+            "thread_id":thread,"turn_id":"not-the-original-turn","item_id":item_id,"field":"output",
+            "cursor":null,"max_bytes":256})
+            ),
+            OK
+        );
+        loop {
+            let event = rx.recv_timeout(Duration::from_secs(20))?;
+            if event["kind"] == "error" && event["request_id"] == "owned-wrong-turn" {
+                break;
+            }
+        }
+    }
     observed_rx.recv_timeout(Duration::from_secs(2))?;
     assert_eq!(maichat_codex_engine_destroy(handle, 15000), OK);
     cleanup.handle = 0;

@@ -83,6 +83,15 @@ enum Command {
         cursor: Option<String>,
         limit: usize,
     },
+    ToolField {
+        request_id: String,
+        thread_id: String,
+        turn_id: String,
+        item_id: String,
+        field: crate::tools::ToolField,
+        cursor: Option<String>,
+        max_bytes: usize,
+    },
     AnswerQuestion {
         request_id: String,
         thread_id: String,
@@ -519,6 +528,30 @@ async fn run(
                     callback.send("error", &request_id, &thread_id, "unknown_thread");
                 }
             }
+            Command::ToolField {
+                request_id,
+                thread_id,
+                turn_id,
+                item_id,
+                field,
+                cursor,
+                max_bytes,
+            } => {
+                if let Some(session) = sessions.get(&thread_id) {
+                    match session
+                        .commands
+                        .tool_field(turn_id, item_id, field, cursor, max_bytes)
+                        .await
+                    {
+                        Ok(page) => callback.send("tool_page", &request_id, &thread_id, page),
+                        Err(_) => {
+                            callback.send("error", &request_id, &thread_id, "tool_read_failed")
+                        }
+                    }
+                } else {
+                    callback.send("error", &request_id, &thread_id, "unknown_thread");
+                }
+            }
             Command::AnswerQuestion {
                 request_id,
                 thread_id,
@@ -680,7 +713,7 @@ pub extern "C" fn maichat_codex_abi_version() -> u32 {
 /// Optional ABI3 feature query. Older ABI3 libraries expose only text/interrupt.
 #[unsafe(no_mangle)]
 pub extern "C" fn maichat_codex_capabilities() -> u64 {
-    1 | 2 | 4 | 8 | 16 | 64 // text, interrupt, history, questions, live display snapshot
+    1 | 2 | 4 | 8 | 16 | 32 | 64 // text, interrupt, history, approvals, questions, tool fields, live snapshot
 }
 
 pub(crate) fn during_callback<R>(work: impl FnOnce() -> R) -> R {
@@ -704,6 +737,7 @@ fn valid_request(command: &Command) -> bool {
         | Command::Interrupt { request_id, .. }
         | Command::Close { request_id, .. }
         | Command::History { request_id, .. }
+        | Command::ToolField { request_id, .. }
         | Command::AnswerQuestion { request_id, .. }
         | Command::DecideApproval { request_id, .. }
         | Command::PendingApprovals { request_id, .. }

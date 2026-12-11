@@ -170,3 +170,13 @@ execution and the next supplier request, invalid-choice retry, replay rejection
 and Stop before execution. Core additionally tests serialized-history rejection,
 duplicate binding, same-turn callback replacement and abandoned-handle release.
 These controls do not claim physical-platform or user-window acceptance.
+
+
+Explicit `tool_field` reads (capability bit5) query the same original item store
+by original thread/turn/item IDs. History and live display metadata continue to
+omit raw fields. Only public stored command/MCP/dynamic-tool fields are mapped;
+unknown item kinds fail. Pages are256..32768B, UTF-8 safe, with at most4MiB
+prepared item JSON. Continuation binds target, field and original store update
+ordinal; a changed revision fails rather than appending mismatched output. No
+extra DB connection, model request, permission grant or execution is involved.
+Owned controls read real completed command output and reject another turn.
