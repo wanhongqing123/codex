@@ -77,3 +77,22 @@ macOS build accumulated roughly15GiB of them. Cargo still retains compiled
 libraries and executable outputs. Clearing those snapshots does not delete the
 source, linked native library or test evidence; the next edited crate may compile
 more slowly. Historical/native probe build directories are separate.
+
+## Pinned embedded source export
+
+`export_source.py --ref <commit> --destination <new-directory> --cargo <rustup-cargo>`
+exports committed files only, without switching branches, copying Git metadata
+or copying target directories. It keeps the path-dependency closure across target,
+build and test manifests, including independently selected nested support crates.
+It omits unused frontend workspaces, prunes only unused lock packages offline and
+rejects changes to retained source/version/checksum identities. Cargo-classified
+unused Git patches are omitted so an empty Cargo home need not open TUI/V8 Git
+checkouts. The export reports every retained base file's SHA256.
+
+For a standalone product source tree, vendor the locked external crates into a
+**separate `codex-rs/rust-vendor` directory**. The upstream `codex-rs/vendor`
+directory already contains bubblewrap source and must be retained. Configure
+Cargo directory-source replacement and offline mode, retain all crate licenses
+and checksums, and verify resolution with an empty owned Cargo home before
+building. Runtime-closure audit, actual compilation and native integration are
+separate checks; source export by itself is not target-platform acceptance.
