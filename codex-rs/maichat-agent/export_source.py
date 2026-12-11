@@ -8,6 +8,7 @@ audit.py; test-only source presence never implies a runtime client/server.
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -159,6 +160,8 @@ def main():
         "removedRootPaths": ["codex-cli", "sdk"],
         "sourcePackages": members,
         "files": files,
+        "symlinks": {str(path.relative_to(destination)): os.readlink(path)
+                     for path in destination.rglob("*") if path.is_symlink()},
         "boundary": "Source export only; registry/git crate vendor and target builds are separate",
     }
     (destination / "MAI_UPSTREAM.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
