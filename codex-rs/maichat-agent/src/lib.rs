@@ -1,0 +1,167 @@
+//! In-process Codex entry point for MaiChat source adapters.
+//!
+//! The host supplies its existing configured manager and async runtime. This
+//! module never starts app-server, takes over stdio, installs signal handlers,
+//! or changes process environment. MCP remains owned by the supplied Codex core.
+//! This Rust API is the engine boundary; native ABI and UI mappings are separate.
+
+use std::sync::Arc;
+
+use codex_core::CodexThread;
+use codex_core::NewThread;
+use codex_core::StartThreadOptions;
+use codex_core::ThreadManager;
+use codex_protocol::ThreadId;
+use codex_protocol::error::Result as CodexResult;
+use codex_protocol::protocol::Event;
+use codex_protocol::protocol::Op;
+use codex_protocol::protocol::SessionConfiguredEvent;
+
+/// An account-scoped Codex engine with one authoritative manager/store family.
+///
+/// The host supplies validated config, execution environments and extensions;
+/// constructing this value does not run CLI dispatch or app-server startup.
+/// Keep model, MCP and execution configuration in this engine's original core.
+pub struct MaichatEngine {
+    manager: Arc<ThreadManager>,
+}
+
+impl MaichatEngine {
+    /// Uses the standard Codex auth, history, instruction and model services.
+    /// No key is accepted in this API's parameters or written to diagnostics.
+    /// Call on a host worker in a Tokio runtime, never the GUI/event callback.
+    pub async fn from_config(
+        config: &codex_core::config::Config,
+        environments: Arc<codex_exec_server::EnvironmentManager>,
+        extensions: Arc<codex_extension_api::ExtensionRegistry<codex_core::config::Config>>,
+    ) -> anyhow::Result<Self> {
+        let state_db = codex_core::init_state_db(config).await;
+        let credentials = codex_login::AuthManager::shared_from_config(config, false).await?;
+        let installation_id = codex_core::resolve_installation_id(&config.codex_home).await?;
+        let startup = codex_core::build_startup_models(
+            config,
+            credentials,
+            installation_id,
+            Arc::new(codex_models_manager::manager::ModelCatalogSettings::disk(
+                config.codex_home.to_path_buf(),
+            )),
+        );
+        let thread_store =
+            codex_core::ThreadStoreBuilder::from_config(config, state_db.clone()).build();
+        let manager = ThreadManager::new(
+            config,
+            startup,
+            codex_core::CodexAppsToolsCache::default(),
+            codex_protocol::protocol::SessionSource::Custom("maichat".to_owned()),
+            environments,
+            extensions,
+            Arc::new(codex_home::CodexHomeUserInstructionsProvider::new(
+                config.codex_home.clone(),
+            )),
+            None,
+            codex_core::passthrough_image_store(),
+            thread_store,
+            codex_core::local_agent_graph_store_from_state_db(state_db.as_ref()),
+            None,
+            None,
+        );
+        Ok(Self {
+            manager: Arc::new(manager),
+        })
+    }
+
+    pub async fn start(&self, options: StartThreadOptions) -> CodexResult<MaichatAgent> {
+        MaichatAgent::start(Arc::clone(&self.manager), options).await
+    }
+}
+
+/// A newly started engine and its independent command/event endpoints.
+///
+/// Split before running the event pump: waiting for an event must not borrow
+/// the endpoint needed to submit input, answer an approval, or interrupt.
+pub struct MaichatAgent {
+    commands: MaichatAgentCommands,
+    events: MaichatAgentEvents,
+}
+
+/// Cloneable control endpoint; each clone refers to the same real core session.
+#[derive(Clone)]
+pub struct MaichatAgentCommands {
+    manager: Arc<ThreadManager>,
+    thread: Arc<CodexThread>,
+    thread_id: ThreadId,
+    configured: SessionConfiguredEvent,
+}
+
+/// Sole event endpoint. It deliberately cannot be cloned.
+pub struct MaichatAgentEvents {
+    thread: Arc<CodexThread>,
+}
+
+impl MaichatAgent {
+    /// Starts the real configured core, including its enabled MCP capabilities.
+    /// The host keeps the control endpoint until explicit shutdown completes.
+    pub async fn start(
+        manager: Arc<ThreadManager>,
+        options: StartThreadOptions,
+    ) -> CodexResult<Self> {
+        let NewThread {
+            thread_id,
+            thread,
+            session_configured,
+        } = manager.start_thread(options).await?;
+        Ok(Self {
+            commands: MaichatAgentCommands {
+                manager,
+                thread: Arc::clone(&thread),
+                thread_id,
+                configured: session_configured,
+            },
+            events: MaichatAgentEvents { thread },
+        })
+    }
+
+    pub fn into_parts(self) -> (MaichatAgentCommands, MaichatAgentEvents) {
+        (self.commands, self.events)
+    }
+}
+
+impl MaichatAgentCommands {
+    pub fn thread_id(&self) -> ThreadId {
+        self.thread_id
+    }
+
+    pub fn configured(&self) -> &SessionConfiguredEvent {
+        &self.configured
+    }
+
+    /// Core applies its own admission, permission and persistence contracts.
+    /// Success returns a submission ID, not a completed-turn receipt.
+    pub async fn submit(&self, operation: Op) -> CodexResult<String> {
+        self.thread.submit(operation).await
+    }
+
+    /// Interrupts only this engine session, without terminating the host.
+    pub async fn interrupt(&self) -> CodexResult<String> {
+        self.thread.submit(Op::Interrupt).await
+    }
+
+    /// Waits for actual core shutdown before releasing its manager registration.
+    /// On failure registration remains available for the host to recover/retry.
+    pub async fn shutdown(&self) -> CodexResult<()> {
+        self.thread.shutdown_and_wait().await?;
+        self.manager
+            .remove_thread_if_matches(&self.thread_id, &self.thread)
+            .await;
+        Ok(())
+    }
+}
+
+impl MaichatAgentEvents {
+    /// Mutable access enforces one event pump through this endpoint. Commands
+    /// remain available independently while the pump waits. Hosts deliver the
+    /// owned values to their UI thread through their ordinary bounded queue.
+    pub async fn next_event(&mut self) -> CodexResult<Event> {
+        self.thread.next_event().await
+    }
+}

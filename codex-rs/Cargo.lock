@@ -4236,6 +4236,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "codex-maichat-agent"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "codex-core",
+ "codex-exec-server",
+ "codex-extension-api",
+ "codex-home",
+ "codex-login",
+ "codex-models-manager",
+ "codex-protocol",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "codex-mcp"
 version = "0.0.0"
 dependencies = [

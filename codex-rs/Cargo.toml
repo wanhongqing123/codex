@@ -45,6 +45,7 @@ members = [
     "skills",
     "core",
     "core-api",
+    "maichat-agent",
     "core-plugin-common",
     "core-plugins",
     "diagnostics",

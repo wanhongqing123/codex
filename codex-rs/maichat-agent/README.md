@@ -1,0 +1,48 @@
+# MaiChat in-process Codex engine
+
+This crate is the library entry point for the `maichat/agent` branch. It calls
+`codex-core` directly instead of running CLI or app-server transport. It retains
+Codex's original model clients, authentication, history, MCP and tool policies.
+
+The host supplies validated `Config`, execution environments and extensions to
+`MaichatEngine::from_config`. This builds the ordinary authoritative Codex
+manager/store family. `engine.start(StartThreadOptions)` returns a session that
+splits into a cloneable command endpoint and a non-cloneable event reader.
+Commands continue to work while the event reader waits. Input/approval IDs and
+thread/message/part IDs remain original Codex identities.
+
+Explicit shutdown waits for core termination before removing the exact manager
+registration. It does not remove a replacement session with the same ID. Hosts
+must keep the control endpoint until shutdown completes and route owned events
+through their bounded UI queue and current account/session generation.
+
+This is currently a Rust API, not a completed native C ABI or MaiChat UI adapter.
+The existing `native-library-probe` remains the historical app-server feasibility
+probe and is not used by this entry point. No process stdio, signal handler or
+process environment is changed by this crate.
+
+## Checks
+
+Run using the repository's pinned Rust1.99.1 toolchain:
+
+```sh
+cargo check --offline --locked -p codex-maichat-agent --lib --profile dev-small
+cargo test --offline --locked -p codex-maichat-agent --profile dev-small --test lifecycle
+python3 maichat-agent/audit.py --output target/maichat-runtime-audit.json
+```
+
+`audit.py` examines the resolved normal dependency closure, fails if TUI, CLI,
+app-server runtime/daemon/transports/host clients are present, and also requires
+MCP and model clients to remain present. `codex-app-server-protocol` currently
+remains as shared types required by core history/Guardian code; no app-server
+runtime is started. Build/dev dependencies and binary size are separate checks.
+
+The owned lifecycle control starts and shuts down the actual core, with isolated
+home/workspace and execution environments explicitly disabled. It sends no
+model prompt and exercises no real account, shell, MCP server or paid API.
+The first unconfigured-local-executor run failed because valid runtime paths
+are required. The default Tokio test stack also overflowed in the unoptimized
+build; the passing control uses the same8MiB host/worker stack and pinned-root
+future setup as `core/tests/common/test_codex.rs::run_test_with_large_stack`.
+No fake executable path or process-global `RUST_MIN_STACK` workaround is used.
+This establishes only startup/shutdown, not model/tool or native-host acceptance.
