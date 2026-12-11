@@ -87,7 +87,7 @@ def main():
     removed = sorted(member for member in workspace["members"]
                      if (workspace_root / member).resolve() not in selected)
     prefixes = ["codex-rs/" + member.rstrip("/") + "/" for member in removed]
-    prefixes.append("codex-cli/")
+    prefixes.extend(["codex-cli/", "sdk/"])
     selected_prefixes = ["codex-rs/" + member.rstrip("/") + "/" for member in members]
     destination.mkdir(parents=True)
     process = subprocess.Popen(["git", "-C", str(repository), "archive", "--format=tar", commit],
@@ -156,6 +156,7 @@ def main():
         "removedLockPackages": len(before) - len(after),
         "removedUnusedPatches": removed_patches,
         "removedWorkspaceMembers": removed,
+        "removedRootPaths": ["codex-cli", "sdk"],
         "sourcePackages": members,
         "files": files,
         "boundary": "Source export only; registry/git crate vendor and target builds are separate",
