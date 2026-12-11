@@ -125,6 +125,21 @@ impl MaichatEngine {
             .await?)
     }
 
+    /// Original saved model identity for host route selection on cold resume.
+    /// This is metadata only; it cannot supply credentials or replay content.
+    pub async fn model_for_thread(&self, id: ThreadId) -> anyhow::Result<Option<String>> {
+        Ok(self
+            .manager
+            .thread_store()
+            .read_thread(codex_thread_store::ReadThreadParams {
+                thread_id: id,
+                include_archived: false,
+                include_history: false,
+            })
+            .await?
+            .model)
+    }
+
     /// Replays the original store snapshot. Core revalidates it after acquiring
     /// the writer; a cached UI history page is never supplied as replay state.
     pub async fn resume(
@@ -150,7 +165,7 @@ impl MaichatEngine {
 
     async fn resume_root(
         &self,
-        config: codex_core::config::Config,
+        mut config: codex_core::config::Config,
         id: ThreadId,
         auth: Option<Arc<codex_login::AuthManager>>,
     ) -> anyhow::Result<MaichatAgent> {
@@ -172,6 +187,11 @@ impl MaichatEngine {
                     .is_none_or(|model| config.model.as_ref() == Some(model)),
             "Saved model configuration does not match the host route"
         );
+        // The original store owns an explicit per-thread selection. Reusing
+        // the host's new-thread default would lose a previously accepted effort.
+        if let Some(effort) = metadata.reasoning_effort {
+            config.model_reasoning_effort = Some(effort);
+        }
         let history = store
             .load_latest_model_context(LoadThreadHistoryParams {
                 thread_id: id,
@@ -293,6 +313,40 @@ impl MaichatAgentCommands {
         request: codex_protocol::turn_input::TurnInputRequest,
     ) -> CodexResult<codex_protocol::turn_input::TurnInputSubmission> {
         self.thread.start_or_steer_turn(request).await
+    }
+
+    /// Original accepted settings for a host model picker. Never derive this
+    /// value from the requested UI option or a stored display row.
+    pub async fn model_selection(
+        &self,
+    ) -> (
+        String,
+        Option<codex_protocol::openai_models::ReasoningEffort>,
+    ) {
+        let current = self.thread.configured_snapshot().await;
+        (current.model, current.reasoning_effort)
+    }
+    /// Current display projection of the original session settings. Startup's
+    /// cached configured event must not relabel a warm-reopened changed model.
+    pub async fn configured_observation(&self) -> SessionConfiguredEvent {
+        let mut value = self.configured.clone();
+        let (model, effort) = self.model_selection().await;
+        value.model = model;
+        value.reasoning_effort = effort;
+        value
+    }
+    pub async fn select_model(
+        &self,
+        model: String,
+        effort: Option<codex_protocol::openai_models::ReasoningEffort>,
+    ) -> CodexResult<()> {
+        self.thread
+            .update_thread_settings(codex_protocol::protocol::ThreadSettingsOverrides {
+                model: Some(model),
+                effort: Some(effort),
+                ..Default::default()
+            })
+            .await
     }
 
     /// Bind only the original, still-live Core prompt. Historical/serialized

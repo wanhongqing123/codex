@@ -32,8 +32,8 @@ use crate::MaichatEngine;
 use crate::approvals::Approvals;
 use crate::host_model::MaichatModel;
 use crate::live::LiveProjection;
-pub use crate::native_credentials::CredentialCallback;
-use crate::native_credentials::{NativeCredentials, Provider};
+pub use crate::native_credentials::{CredentialCallback, RoutedCredentialCallback};
+use crate::native_credentials::{CredentialCallbackKind, NativeCredentials, Provider};
 use crate::questions::Questions;
 
 pub const OK: i32 = 0;
@@ -56,6 +56,16 @@ struct Options {
     helper_executable: Option<PathBuf>,
     account_generation: u64,
     model: MaichatModel,
+    #[serde(default)]
+    credential_binding: String,
+    #[serde(default)]
+    model_routes: Vec<ModelRoute>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModelRoute {
+    credential_binding: String,
+    model: MaichatModel,
 }
 
 #[derive(Deserialize)]
@@ -63,6 +73,7 @@ struct Options {
 enum Command {
     Start {
         request_id: String,
+        model_route: Option<String>,
     },
     Send {
         request_id: String,
@@ -82,6 +93,16 @@ enum Command {
         thread_id: String,
         cursor: Option<String>,
         limit: usize,
+    },
+    ModelConfiguration {
+        request_id: String,
+        thread_id: String,
+    },
+    SelectModel {
+        request_id: String,
+        thread_id: String,
+        model_route: String,
+        effort: Option<String>,
     },
     ToolField {
         request_id: String,
@@ -123,6 +144,7 @@ enum Command {
     Resume {
         request_id: String,
         thread_id: String,
+        model_route: Option<String>,
     },
     Shutdown,
 }
@@ -222,6 +244,7 @@ struct Session {
     questions: Arc<Questions>,
     approvals: Arc<Approvals>,
     live: Arc<tokio::sync::Mutex<LiveProjection>>,
+    model_route: String,
 }
 struct JoinHandleGuard(tokio::task::JoinHandle<()>);
 impl Drop for JoinHandleGuard {
@@ -289,6 +312,7 @@ fn install_session(
     callback: &Arc<Callback>,
     sessions: &mut HashMap<String, Session>,
     history_ready: bool,
+    model_route: String,
 ) {
     let (commands, mut events) = agent.into_parts();
     let thread_id = commands.thread_id().to_string();
@@ -378,12 +402,49 @@ fn install_session(
     sessions.insert(
         thread_id,
         Session {
+            model_route,
             commands,
             pump: JoinHandleGuard(pump),
             questions,
             approvals,
             live,
         },
+    );
+}
+
+struct PreparedRoute {
+    config: codex_core::config::Config,
+    credential_binding: String,
+    model: MaichatModel,
+}
+
+async fn publish_model_configuration(
+    session: &Session,
+    request: &str,
+    thread: &str,
+    callback: &Callback,
+    routes: &HashMap<String, PreparedRoute>,
+) {
+    let (model, effort) = session.commands.model_selection().await;
+    let Some(current) = routes.get(&model) else {
+        callback.send("error", request, thread, "unknown_model_route");
+        return;
+    };
+    let mut choices = routes.values().filter(|route| route.credential_binding == current.credential_binding
+        && route.model.base_url == current.model.base_url && route.model.wire_api == current.model.wire_api)
+        .map(|route| {
+            let efforts = route.config.model_catalog.as_ref().into_iter().flat_map(|catalog| &catalog.models)
+                .find(|model| model.slug == route.model.id).map(|model| model.supported_reasoning_levels.iter()
+                    .map(|level| level.effort.clone()).collect::<Vec<_>>()).unwrap_or_default();
+            serde_json::json!({"id":route.model.id, "efforts":efforts,
+                "context_window":route.model.context_window, "supports_images":route.model.supports_images})
+        }).collect::<Vec<_>>();
+    choices.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    callback.send(
+        "model_configuration",
+        request,
+        thread,
+        serde_json::json!({"model":model,"effort":effort,"choices":choices}),
     );
 }
 
@@ -397,13 +458,71 @@ async fn run(
     let mut config = options
         .model
         .config_builder(
-            options.storage_directory,
-            options.workspace,
-            options.helper_executable,
+            options.storage_directory.clone(),
+            options.workspace.clone(),
+            options.helper_executable.clone(),
         )
         .build()
         .await?;
     options.model.apply_model_settings(&mut config);
+    let default_route = options.model.id.clone();
+    let mut routes = HashMap::new();
+    routes.insert(
+        default_route.clone(),
+        PreparedRoute {
+            config: config.clone(),
+            credential_binding: options.credential_binding.clone(),
+            model: options.model.clone(),
+        },
+    );
+    for route in &options.model_routes {
+        let mut configured = route
+            .model
+            .config_builder(
+                options.storage_directory.clone(),
+                options.workspace.clone(),
+                options.helper_executable.clone(),
+            )
+            .build()
+            .await?;
+        route.model.apply_model_settings(&mut configured);
+        routes.insert(
+            route.model.id.clone(),
+            PreparedRoute {
+                config: configured,
+                credential_binding: route.credential_binding.clone(),
+                model: route.model.clone(),
+            },
+        );
+    }
+    let catalogs = routes
+        .values()
+        .map(|route| {
+            (
+                route.credential_binding.clone(),
+                route.model.base_url.clone(),
+                route
+                    .config
+                    .model_catalog
+                    .as_ref()
+                    .expect("host catalog installed")
+                    .models[0]
+                    .clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+    for route in routes.values_mut() {
+        route.config.model_catalog = Some(codex_protocol::openai_models::ModelsResponse {
+            models: catalogs
+                .iter()
+                .filter(|(binding, url, _)| {
+                    binding == &route.credential_binding && url == &route.model.base_url
+                })
+                .map(|(_, _, model)| model.clone())
+                .collect(),
+        });
+        route.config.model_context_window = None;
+    }
     let runtime_paths = if config.codex_self_exe.is_some() {
         Some(ExecServerRuntimeOptions::from_optional_paths(
             config.codex_self_exe.clone(),
@@ -424,7 +543,10 @@ async fn run(
         &config,
         environments,
         Arc::new(ExtensionRegistryBuilder::new().build()),
-        Arc::new(Provider(Arc::clone(&credentials))),
+        Arc::new(Provider(
+            Arc::clone(&credentials),
+            options.credential_binding.clone(),
+        )),
     )
     .await?;
     let mut sessions = HashMap::<String, Session>::new();
@@ -445,14 +567,39 @@ async fn run(
             continue;
         }
         match command {
-            Command::Start { request_id } => {
-                let mut start = StartThreadOptions::new(config.clone());
+            Command::Start {
+                request_id,
+                model_route,
+            } => {
+                let selected = model_route.as_deref().unwrap_or(&default_route);
+                let Some(route) = routes.get(selected) else {
+                    callback.send("error", &request_id, "", "unknown_model_route");
+                    continue;
+                };
+                let mut start = StartThreadOptions::new(route.config.clone());
                 start.history_mode = Some(codex_protocol::protocol::ThreadHistoryMode::Paginated);
-                let result = engine.start(start).await;
+                let result = if credentials.is_routed() {
+                    engine
+                        .start_with_credentials(
+                            start,
+                            Arc::new(Provider(
+                                Arc::clone(&credentials),
+                                route.credential_binding.clone(),
+                            )),
+                        )
+                        .await
+                } else {
+                    engine.start(start).await
+                };
                 match result {
-                    Ok(agent) => {
-                        install_session(agent, &request_id, &callback, &mut sessions, false);
-                    }
+                    Ok(agent) => install_session(
+                        agent,
+                        &request_id,
+                        &callback,
+                        &mut sessions,
+                        false,
+                        selected.to_owned(),
+                    ),
                     _ => callback.send("error", &request_id, "", "session_start_failed"),
                 }
             }
@@ -525,6 +672,99 @@ async fn run(
                             callback.send("error", &request_id, &thread_id, "history_read_failed")
                         }
                     }
+                } else {
+                    callback.send("error", &request_id, &thread_id, "unknown_thread");
+                }
+            }
+            Command::ModelConfiguration {
+                request_id,
+                thread_id,
+            } => {
+                if let Some(session) = sessions.get(&thread_id) {
+                    publish_model_configuration(
+                        session,
+                        &request_id,
+                        &thread_id,
+                        &callback,
+                        &routes,
+                    )
+                    .await;
+                } else {
+                    callback.send("error", &request_id, &thread_id, "unknown_thread");
+                }
+            }
+            Command::SelectModel {
+                request_id,
+                thread_id,
+                model_route,
+                effort,
+            } => {
+                if let Some(session) = sessions.get_mut(&thread_id) {
+                    let Some(current) = routes.get(&session.model_route) else {
+                        callback.send("error", &request_id, &thread_id, "unknown_model_route");
+                        continue;
+                    };
+                    let Some(target) = routes.get(&model_route) else {
+                        callback.send("error", &request_id, &thread_id, "unknown_model_route");
+                        continue;
+                    };
+                    if current.credential_binding != target.credential_binding
+                        || current.model.base_url != target.model.base_url
+                    {
+                        callback.send(
+                            "error",
+                            &request_id,
+                            &thread_id,
+                            "new_conversation_required_for_provider_change",
+                        );
+                        continue;
+                    }
+                    let selected = match effort {
+                        None => target.model.reasoning_effort.clone(),
+                        Some(value) if value.is_empty() => None,
+                        Some(value) => {
+                            let offered = target
+                                .model
+                                .reasoning_efforts
+                                .iter()
+                                .find(|effort| effort.as_str() == value);
+                            let Some(offered) = offered else {
+                                callback.send(
+                                    "error",
+                                    &request_id,
+                                    &thread_id,
+                                    "unsupported_reasoning_effort",
+                                );
+                                continue;
+                            };
+                            Some(offered.clone())
+                        }
+                    };
+                    if session
+                        .commands
+                        .select_model(model_route.clone(), selected)
+                        .await
+                        .is_err()
+                    {
+                        callback.send(
+                            "error",
+                            &request_id,
+                            &thread_id,
+                            "model_configuration_rejected",
+                        );
+                        continue;
+                    }
+                    // The original queue acknowledgement precedes this display observation.
+                    let (actual, _) = session.commands.model_selection().await;
+                    session.model_route = actual;
+                    publish_model_configuration(
+                        session,
+                        &request_id,
+                        &thread_id,
+                        &callback,
+                        &routes,
+                    )
+                    .await;
                 } else {
                     callback.send("error", &request_id, &thread_id, "unknown_thread");
                 }
@@ -660,19 +900,70 @@ async fn run(
             Command::Resume {
                 request_id,
                 thread_id,
+                model_route,
             } => {
                 if let Some(session) = sessions.get(&thread_id) {
+                    if model_route
+                        .as_ref()
+                        .is_some_and(|requested| requested != &session.model_route)
+                    {
+                        callback.send(
+                            "error",
+                            &request_id,
+                            &thread_id,
+                            "session_model_route_mismatch",
+                        );
+                        continue;
+                    }
                     callback.send(
                         "session_started",
                         &request_id,
                         &thread_id,
-                        session.commands.configured(),
+                        session.commands.configured_observation().await,
                     );
                 } else if let Ok(id) = codex_protocol::ThreadId::from_string(&thread_id) {
-                    match engine.resume(config.clone(), id).await {
-                        Ok(agent) => {
-                            install_session(agent, &request_id, &callback, &mut sessions, true)
-                        }
+                    let selected = match model_route {
+                        Some(value) => value,
+                        None => match engine.model_for_thread(id).await {
+                            Ok(value) => value.unwrap_or_else(|| default_route.clone()),
+                            Err(_) => {
+                                callback.send(
+                                    "error",
+                                    &request_id,
+                                    &thread_id,
+                                    "session_resume_failed",
+                                );
+                                continue;
+                            }
+                        },
+                    };
+                    let Some(route) = routes.get(&selected) else {
+                        callback.send("error", &request_id, &thread_id, "unknown_model_route");
+                        continue;
+                    };
+                    let result = if credentials.is_routed() {
+                        engine
+                            .resume_with_credentials(
+                                route.config.clone(),
+                                id,
+                                Arc::new(Provider(
+                                    Arc::clone(&credentials),
+                                    route.credential_binding.clone(),
+                                )),
+                            )
+                            .await
+                    } else {
+                        engine.resume(route.config.clone(), id).await
+                    };
+                    match result {
+                        Ok(agent) => install_session(
+                            agent,
+                            &request_id,
+                            &callback,
+                            &mut sessions,
+                            true,
+                            selected,
+                        ),
                         Err(_) => {
                             callback.send("error", &request_id, &thread_id, "session_resume_failed")
                         }
@@ -714,7 +1005,7 @@ pub extern "C" fn maichat_codex_abi_version() -> u32 {
 /// Optional ABI3 feature query. Older ABI3 libraries expose only text/interrupt.
 #[unsafe(no_mangle)]
 pub extern "C" fn maichat_codex_capabilities() -> u64 {
-    1 | 2 | 4 | 8 | 16 | 32 | 64 // text, interrupt, history, approvals, questions, tool fields, live snapshot
+    1 | 2 | 4 | 8 | 16 | 32 | 64 | 128 // text, interrupt, history, approvals, questions, tool fields, live snapshot
 }
 
 pub(crate) fn during_callback<R>(work: impl FnOnce() -> R) -> R {
@@ -733,12 +1024,14 @@ pub(crate) fn during_callback<R>(work: impl FnOnce() -> R) -> R {
 
 fn valid_request(command: &Command) -> bool {
     let id = match command {
-        Command::Start { request_id }
+        Command::Start { request_id, .. }
         | Command::Send { request_id, .. }
         | Command::Interrupt { request_id, .. }
         | Command::Close { request_id, .. }
         | Command::History { request_id, .. }
         | Command::ToolField { request_id, .. }
+        | Command::ModelConfiguration { request_id, .. }
+        | Command::SelectModel { request_id, .. }
         | Command::AnswerQuestion { request_id, .. }
         | Command::DecideApproval { request_id, .. }
         | Command::PendingApprovals { request_id, .. }
@@ -772,6 +1065,55 @@ pub unsafe extern "C" fn maichat_codex_engine_create(
     credential_context: *mut c_void,
     out_handle: *mut u64,
 ) -> i32 {
+    unsafe {
+        create_engine(
+            json,
+            len,
+            callback,
+            context,
+            credential_callback.map(CredentialCallbackKind::Legacy),
+            credential_context,
+            out_handle,
+        )
+    }
+}
+
+/// Routed host credentials over the same engine/lifetime contract as ABI3.
+/// Unknown bindings must fail; no account/token is accepted in command JSON.
+/// # Safety
+/// All pointers/contexts obey the original create/destroy callback contract.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn maichat_codex_engine_create_routed(
+    json: *const u8,
+    len: usize,
+    callback: Option<EventCallback>,
+    context: *mut c_void,
+    credential_callback: Option<RoutedCredentialCallback>,
+    credential_context: *mut c_void,
+    out_handle: *mut u64,
+) -> i32 {
+    unsafe {
+        create_engine(
+            json,
+            len,
+            callback,
+            context,
+            credential_callback.map(CredentialCallbackKind::Routed),
+            credential_context,
+            out_handle,
+        )
+    }
+}
+
+unsafe fn create_engine(
+    json: *const u8,
+    len: usize,
+    callback: Option<EventCallback>,
+    context: *mut c_void,
+    credential_callback: Option<CredentialCallbackKind>,
+    credential_context: *mut c_void,
+    out_handle: *mut u64,
+) -> i32 {
     boundary(|| {
         if out_handle.is_null() || json.is_null() || len == 0 || len > MAX_COMMAND {
             return INVALID;
@@ -797,6 +1139,33 @@ pub unsafe extern "C" fn maichat_codex_engine_create(
         if !options.model.is_supported() {
             return UNSUPPORTED;
         }
+        let valid_binding = |value: &str| {
+            !value.is_empty() && value.len() <= 128 && value.bytes().all(|b| b.is_ascii_graphic())
+        };
+        match credential_callback {
+            CredentialCallbackKind::Legacy(_)
+                if !options.credential_binding.is_empty() || !options.model_routes.is_empty() =>
+            {
+                return UNSUPPORTED;
+            }
+            CredentialCallbackKind::Routed(_) if !valid_binding(&options.credential_binding) => {
+                return INVALID;
+            }
+            _ => (),
+        }
+        if options.model_routes.len() > 15 {
+            return INVALID;
+        }
+        let mut models = std::collections::HashSet::from([options.model.id.clone()]);
+        for route in &options.model_routes {
+            if !route.model.is_supported()
+                || !valid_binding(&route.credential_binding)
+                || !models.insert(route.model.id.clone())
+            {
+                return INVALID;
+            }
+        }
+
         let credentials = NativeCredentials::new(
             credential_callback,
             credential_context,

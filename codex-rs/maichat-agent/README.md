@@ -213,3 +213,26 @@ original ID, verifies all three actual endpoint/key pairs and exactly two
 ordinary catalog threads. Parent-auth inheritance and hidden-internal-session
 Core controls remain independent checks. The native routed callback/model UI is
 still separate pending work; existing C ABI capabilities do not advertise it.
+
+
+## Routed host models
+
+The optional `maichat_codex_engine_create_routed` export retains ABI3's lifetime
+and destroy fence, adding a non-secret host credential binding to each key
+callback. Default and additional model routes are supplied by the host, capped
+at16 unique model IDs. Legacy create explicitly rejects routed options rather
+than substituting its default credential. A new root chooses a route; a cold
+resume resolves its original stored model, then binds that route's host
+credentials on the same original manager/store.
+
+`model_configuration` publishes only actual configured model/effort and
+same-credential-owner choices. `select_model` uses the original settings queue
+and waits for acceptance before publishing its observation. Another credential
+owner or endpoint requires a new conversation. Original store effort overrides
+the new-thread default on cold resume; warm reopen reads current settings rather
+than replaying the cached startup model. History/UI values never select keys.
+
+Owned native controls execute four real supplier requests across same-provider
+model/effort selection, a second provider and both warm/cold reopens. Key and
+endpoint assertions are independent of display labels. These routes remain
+in-process; no app-server/TUI/client transport or model/login service is added.

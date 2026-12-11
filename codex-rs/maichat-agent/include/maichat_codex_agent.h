@@ -19,7 +19,7 @@ extern "C" {
 uint32_t maichat_codex_abi_version(void);
 /* Optional ABI3 feature query: bit0 text send, bit1 interrupt, bit2 history,
  * bit3 live approvals, bit4 live questions, bit5 explicit tool fields,
- * bit6 current-turn display snapshot.
+ * bit6 current-turn display snapshot, bit7 routed model configuration.
  * Unknown bits must be ignored.
  * Missing export on an older library means only bits0/1 are available. */
 uint64_t maichat_codex_capabilities(void);
@@ -34,6 +34,13 @@ typedef void (*maichat_codex_event_callback)(const uint8_t*, size_t, void*);
  */
 typedef int32_t (*maichat_codex_credential_callback)(uint64_t account_generation,
     uint32_t refresh, uint8_t* output, size_t capacity, size_t* written, void* context);
+/* Optional routed extension. Binding bytes are a non-secret opaque identifier
+ * from the host's approved provider table. Unknown bindings return revoked; no
+ * Codex login/env/file credential fallback is permitted. Other callback status,
+ * buffer and lifetime rules are identical to the original host callback. */
+typedef int32_t (*maichat_codex_routed_credential_callback)(uint64_t account_generation,
+    const uint8_t* binding, size_t binding_length, uint32_t refresh,
+    uint8_t* output, size_t capacity, size_t* written, void* context);
 /* Options: absolute storage_directory/workspace, account_generation>0, optional
  * helper_executable, model:{id,base_url,wire_api:"responses",reasoning_effort?,
  * context_window?,reasoning_efforts?:string[],supports_images?:bool}. The host owns the
@@ -49,10 +56,19 @@ int32_t maichat_codex_engine_create(const uint8_t* json, size_t length,
     maichat_codex_event_callback callback, void* context,
     maichat_codex_credential_callback credential_callback, void* credential_context,
     uint64_t* handle);
-/* Commands: start(request_id), send(request_id,thread_id,text),
+/* Same engine/destroy contract. Options also require credential_binding for
+ * the default model and optional model_routes:[{credential_binding,model}],
+ * at most16 unique model IDs in total. Credentials remain callback-only. */
+int32_t maichat_codex_engine_create_routed(const uint8_t* json, size_t length,
+    maichat_codex_event_callback callback, void* context,
+    maichat_codex_routed_credential_callback credential_callback, void* credential_context,
+    uint64_t* handle);
+/* Commands: start(request_id,model_route?), send(request_id,thread_id,text),
  * interrupt(request_id,thread_id), close(request_id,thread_id),
  * history(request_id,thread_id,cursor|null,limit1..150),
- * catalog(request_id,cursor|null), resume(request_id,thread_id),
+ * catalog(request_id,cursor|null), resume(request_id,thread_id,model_route?),
+ * model_configuration(request_id,thread_id),
+ * select_model(request_id,thread_id,model_route,effort?),
  * tool_field(request_id,thread_id,turn_id,item_id,field,cursor|null,max_bytes256..32768),
  * pending_approvals(request_id,thread_id),
  * decide_approval(request_id,thread_id,approval_id,choice_key),

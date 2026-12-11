@@ -11,12 +11,30 @@ use crate::credentials::MaichatCredentials;
 /// 1=temporarily unavailable,2=revoked,3=canceled. No token enters command JSON.
 pub type CredentialCallback =
     unsafe extern "C" fn(u64, u32, *mut u8, usize, *mut usize, *mut c_void) -> i32;
+/// Same lifetime/status contract, with a non-secret host credential binding.
+/// Only the host's immutable approved route table can select this value.
+pub type RoutedCredentialCallback = unsafe extern "C" fn(
+    u64,
+    *const u8,
+    usize,
+    u32,
+    *mut u8,
+    usize,
+    *mut usize,
+    *mut c_void,
+) -> i32;
+#[derive(Clone, Copy)]
+pub(crate) enum CredentialCallbackKind {
+    Legacy(CredentialCallback),
+    Routed(RoutedCredentialCallback),
+}
+
 struct State {
     enabled: bool,
     active: usize,
 }
 pub(crate) struct NativeCredentials {
-    callback: CredentialCallback,
+    callback: CredentialCallbackKind,
     context: usize,
     generation: u64,
     state: Mutex<State>,
@@ -33,7 +51,7 @@ impl Drop for Active {
 }
 impl NativeCredentials {
     pub(crate) fn new(
-        callback: CredentialCallback,
+        callback: CredentialCallbackKind,
         context: *mut c_void,
         generation: u64,
     ) -> Arc<Self> {
@@ -48,7 +66,10 @@ impl NativeCredentials {
             wake: Condvar::new(),
         })
     }
-    fn call(self: Arc<Self>, refresh: bool) -> Result<String, CredentialError> {
+    pub(crate) fn is_routed(&self) -> bool {
+        matches!(self.callback, CredentialCallbackKind::Routed(_))
+    }
+    fn call(self: Arc<Self>, refresh: bool, binding: &str) -> Result<String, CredentialError> {
         {
             let mut state = self.state.lock().map_err(|_| CredentialError::Revoked)?;
             if !state.enabled {
@@ -66,14 +87,27 @@ impl NativeCredentials {
             // Host owns context through destroy; this writable bounded buffer
             // and its length output exist only for the duration of the call.
             unsafe {
-                (self.callback)(
-                    self.generation,
-                    u32::from(refresh),
-                    bytes.as_mut_ptr(),
-                    bytes.len(),
-                    &mut written,
-                    self.context as *mut c_void,
-                )
+                match self.callback {
+                    CredentialCallbackKind::Legacy(callback) if binding.is_empty() => callback(
+                        self.generation,
+                        u32::from(refresh),
+                        bytes.as_mut_ptr(),
+                        bytes.len(),
+                        &mut written,
+                        self.context as *mut c_void,
+                    ),
+                    CredentialCallbackKind::Legacy(_) => 2,
+                    CredentialCallbackKind::Routed(callback) => callback(
+                        self.generation,
+                        binding.as_ptr(),
+                        binding.len(),
+                        u32::from(refresh),
+                        bytes.as_mut_ptr(),
+                        bytes.len(),
+                        &mut written,
+                        self.context as *mut c_void,
+                    ),
+                }
             }
         });
         let result = match status {
@@ -101,12 +135,13 @@ impl NativeCredentials {
     }
 }
 
-pub(crate) struct Provider(pub(crate) Arc<NativeCredentials>);
+pub(crate) struct Provider(pub(crate) Arc<NativeCredentials>, pub(crate) String);
 impl MaichatCredentials for Provider {
     fn credential(&self, refresh: bool) -> CredentialFuture<'_> {
         let source = Arc::clone(&self.0);
+        let binding = self.1.clone();
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || source.call(refresh))
+            tokio::task::spawn_blocking(move || source.call(refresh, &binding))
                 .await
                 .unwrap_or(Err(CredentialError::Unavailable))
         })
