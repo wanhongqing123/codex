@@ -5,6 +5,9 @@ use codex_core::config::Config;
 use codex_core::config::ConfigBuilder;
 use codex_core::config::ConfigOverrides;
 use codex_features::Feature;
+use codex_protocol::openai_models::{
+    InputModality, ModelsResponse, ReasoningEffort, ReasoningEffortPreset,
+};
 use serde::Deserialize;
 use toml::Value;
 
@@ -14,13 +17,62 @@ pub struct MaichatModel {
     pub id: String,
     pub base_url: String,
     pub wire_api: String,
+    #[serde(default)]
+    pub reasoning_effort: Option<ReasoningEffort>,
+    #[serde(default)]
+    pub context_window: Option<i64>,
+    #[serde(default)]
+    pub reasoning_efforts: Vec<ReasoningEffort>,
+    #[serde(default)]
+    pub supports_images: bool,
 }
 
 impl MaichatModel {
     pub fn is_supported(&self) -> bool {
         !self.id.is_empty()
+            && self
+                .context_window
+                .is_none_or(|value| (1..=64 * 1024 * 1024).contains(&value))
             && self.wire_api == "responses"
             && (self.base_url.starts_with("https://") || self.base_url.starts_with("http://"))
+    }
+    /// Apply after the normal original config loader. Model semantics come from
+    /// the selected host catalog, not stale per-Codex defaults on disk. None
+    /// means the host has no explicit override, not "reuse Codex login config".
+    pub fn apply_model_settings(&self, config: &mut Config) {
+        config.model_context_window = self.context_window;
+        config.model_reasoning_effort = self.reasoning_effort.clone();
+        // Preserve the original Core's prompts/tools, but replace its unknown-
+        // model metadata with the actual selected host catalog. Otherwise its
+        // fallback max window clamps even an explicit larger host window.
+        let mut info = codex_models_manager::model_info::model_info_from_slug(&self.id);
+        if let Some(window) = self.context_window {
+            info.context_window = Some(window);
+            info.max_context_window = Some(window);
+        }
+        // Host suppliers expose effort in the shared catalog, not OpenAI's
+        // reasoning-summary protocol. Do not infer support for that extra key.
+        info.supports_reasoning_summary_parameter = false;
+        info.default_reasoning_level = self.reasoning_effort.clone();
+        let mut efforts = self.reasoning_efforts.clone();
+        if let Some(selected) = self.reasoning_effort.clone() {
+            if !efforts.contains(&selected) {
+                efforts.push(selected);
+            }
+        }
+        info.supported_reasoning_levels = efforts
+            .into_iter()
+            .map(|effort| ReasoningEffortPreset {
+                description: effort.as_str().to_owned(),
+                effort,
+            })
+            .collect();
+        info.supports_reasoning_effort_updates = !info.supported_reasoning_levels.is_empty();
+        info.input_modalities = vec![InputModality::Text];
+        if self.supports_images {
+            info.input_modalities.push(InputModality::Image);
+        }
+        config.model_catalog = Some(ModelsResponse { models: vec![info] });
     }
     pub fn config_builder(
         &self,

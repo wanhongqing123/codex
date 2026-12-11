@@ -63,6 +63,10 @@ include_local = false
         id: "owned-model".to_owned(),
         base_url: "http://127.0.0.1:9/v1".to_owned(),
         wire_api: "responses".to_owned(),
+        reasoning_effort: None,
+        context_window: None,
+        reasoning_efforts: Vec::new(),
+        supports_images: false,
     };
     let config = model
         .config_builder(

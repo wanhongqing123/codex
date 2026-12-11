@@ -394,7 +394,7 @@ async fn run(
     callback: Arc<Callback>,
     credentials: Arc<NativeCredentials>,
 ) -> anyhow::Result<()> {
-    let config = options
+    let mut config = options
         .model
         .config_builder(
             options.storage_directory,
@@ -403,6 +403,7 @@ async fn run(
         )
         .build()
         .await?;
+    options.model.apply_model_settings(&mut config);
     let runtime_paths = if config.codex_self_exe.is_some() {
         Some(ExecServerRuntimeOptions::from_optional_paths(
             config.codex_self_exe.clone(),

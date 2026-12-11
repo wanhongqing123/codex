@@ -35,7 +35,8 @@ typedef void (*maichat_codex_event_callback)(const uint8_t*, size_t, void*);
 typedef int32_t (*maichat_codex_credential_callback)(uint64_t account_generation,
     uint32_t refresh, uint8_t* output, size_t capacity, size_t* written, void* context);
 /* Options: absolute storage_directory/workspace, account_generation>0, optional
- * helper_executable, model:{id,base_url,wire_api:"responses"}. The host owns the
+ * helper_executable, model:{id,base_url,wire_api:"responses",reasoning_effort?,
+ * context_window?,reasoning_efforts?:string[],supports_images?:bool}. The host owns the
  * model route. Storage retains backend history/MCP configuration, not Codex login.
  * Credentials are mandatory host callbacks; no auth.json/keyring/env fallback.
  * Without executor paths configure environments without a local executor.

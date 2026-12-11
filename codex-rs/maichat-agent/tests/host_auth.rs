@@ -57,6 +57,10 @@ async fn control() -> anyhow::Result<()> {
         id: "owned-model".to_owned(),
         base_url: "http://127.0.0.1:9/v1".to_owned(),
         wire_api: "responses".to_owned(),
+        reasoning_effort: None,
+        context_window: None,
+        reasoning_efforts: Vec::new(),
+        supports_images: false,
     }
     .config_builder(
         home.path().to_path_buf(),
@@ -111,4 +115,54 @@ async fn control() -> anyhow::Result<()> {
     );
     assert!(!home.path().join("auth.json.tmp").exists());
     Ok(())
+}
+
+#[test]
+fn host_model_metadata_overrides_existing_codex_defaults() -> anyhow::Result<()> {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| -> anyhow::Result<()> {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            rt.block_on(Box::pin(async {
+                use codex_protocol::openai_models::ReasoningEffort;
+                let home = TempDir::new()?;
+                let workspace = TempDir::new()?;
+                std::fs::write(
+                    home.path().join("config.toml"),
+                    "model_reasoning_effort=\"low\"\nmodel_context_window=4096\n",
+                )?;
+                let selected: MaichatModel = serde_json::from_value(serde_json::json!({
+                    "id":"owned-model","base_url":"http://127.0.0.1:9/v1","wire_api":"responses",
+                    "reasoning_effort":"high", "context_window":1048576, "reasoning_efforts":["low","high","max"], "supports_images":false
+                }))?;
+                assert!(selected.is_supported());
+                let mut config = selected
+                    .config_builder(home.path().to_owned(), workspace.path().to_owned(), None)
+                    .build()
+                    .await?;
+                assert_eq!(config.model_reasoning_effort, Some(ReasoningEffort::Low));
+                assert_eq!(config.model_context_window, Some(4096));
+                selected.apply_model_settings(&mut config);
+                assert_eq!(config.model_reasoning_effort, Some(ReasoningEffort::High));
+                assert_eq!(config.model_context_window, Some(1048576));
+            let selected_info = &config.model_catalog.as_ref().unwrap().models[0];
+            assert_eq!(selected_info.slug, "owned-model");
+            assert_eq!(selected_info.max_context_window, Some(1048576));
+            assert_eq!(selected_info.input_modalities, vec![codex_protocol::openai_models::InputModality::Text]);
+            assert_eq!(selected_info.supported_reasoning_levels.len(), 3);
+                let absent: MaichatModel = serde_json::from_value(serde_json::json!({
+                    "id":"owned-model","base_url":"http://127.0.0.1:9/v1","wire_api":"responses"
+                }))?;
+                absent.apply_model_settings(&mut config);
+                assert!(
+                    config.model_reasoning_effort.is_none()
+                        && config.model_context_window.is_none()
+                );
+                Ok(())
+            }))
+        })?
+        .join()
+        .map_err(|_| anyhow::anyhow!("Owned host metadata test panicked"))?
 }

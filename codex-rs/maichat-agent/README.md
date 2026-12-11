@@ -180,3 +180,14 @@ prepared item JSON. Continuation binds target, field and original store update
 ordinal; a changed revision fails rather than appending mismatched output. No
 extra DB connection, model request, permission grant or execution is involved.
 Owned controls read real completed command output and reject another turn.
+
+
+The host also supplies selected reasoning effort, supported effort choices,
+context-window size and image capability. Native startup applies these after
+the original config loader and supplies that selected metadata to the original
+models manager. A stale Codex file cannot replace them, nor can unknown-model
+fallback clamp a real1048576-token window to272000 tokens. (Window units are
+tokens; the owned fixture uses1048576.) No extra reasoning-summary capability
+is inferred from effort support. Ordinary Core prompts/tools remain original.
+The owned supplier control asserts the actual high-effort request; separate
+config controls preserve a full host window and text-only modality.

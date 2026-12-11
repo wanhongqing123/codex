@@ -132,6 +132,14 @@ fn run_case(local_execution: bool) -> anyhow::Result<()> {
         let parsed: Value = serde_json::from_str(body)?;
         anyhow::ensure!(parsed["model"] == "owned-model", "model route changed");
         anyhow::ensure!(
+            parsed["reasoning"]["effort"] == "high",
+            "host reasoning selection was not used"
+        );
+        anyhow::ensure!(
+            parsed["reasoning"].get("summary").is_none(),
+            "unconfirmed reasoning-summary capability was inferred"
+        );
+        anyhow::ensure!(
             !body.contains("owned-host-model-key") && !body.contains("owned-legacy-codex-key"),
             "credential leaked into model body"
         );
@@ -169,7 +177,7 @@ fn run_case(local_execution: bool) -> anyhow::Result<()> {
     }
     let legacy = r#"{"OPENAI_API_KEY":"owned-legacy-codex-key"}"#;
     std::fs::write(home.path().join("auth.json"), legacy)?;
-    let mut native_options = json!({"storage_directory":home.path(),"workspace":workspace.path(),"account_generation":77,"model":{"id":"owned-model","base_url":url,"wire_api":"responses"}});
+    let mut native_options = json!({"storage_directory":home.path(),"workspace":workspace.path(),"account_generation":77,"model":{"id":"owned-model","base_url":url,"wire_api":"responses", "reasoning_effort":"high", "context_window":1048576, "reasoning_efforts":["low","high","max"]}});
     if local_execution {
         native_options["helper_executable"] = env!("CARGO_BIN_EXE_maichat-codex-helper").into();
     }
