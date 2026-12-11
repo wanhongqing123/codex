@@ -122,3 +122,23 @@ close/resume and subsequent original history reads without another model call.
 Native live-question tests cover answer/continuation, reopening metadata, bad
 field count, replay rejection and Stop expiry. Product UI/approvals/tool executor
 and target-device acceptance remain separate work.
+
+## Trimmed local executor helper
+
+The ordinary local environment uses the separately built
+`maichat-codex-helper` executable as its original filesystem/sandbox/patch reentry
+point. It has no Agent manager, model, account, login, TUI, app-server or generic
+CLI dispatch. Unsupported commands (including login/app-server/help) exit64.
+Original filesystem and sandbox policies remain enforced by Core; this helper
+is not an independent Agent service or a replacement tool implementation.
+`helper_executable` must point to this real bundled executable. Omitting it is
+valid only when the host has explicitly configured environments without a local
+executor; a nonexistent or fake path is not a supported fallback.
+
+The owned controls exercise original metadata reads, patching and Unix argv0
+execution only in fresh temporary workspaces. A real native Core turn uses the
+local environment to execute an owned command, returns its output to the same
+supplier loop and completes the assistant continuation. Ordinary host mode now
+enables Core's existing default-mode question feature because MaiChat owns its
+live reply port; no TUI mode is required. Approvals and full product/device
+acceptance remain distinct requirements.

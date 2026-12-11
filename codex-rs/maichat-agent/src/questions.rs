@@ -65,16 +65,18 @@ impl Questions {
         );
         Ok(Some((display, closed)))
     }
-    pub async fn remove_closed(&self, id: &str) {
-        self.entries.lock().await.remove(id);
+    pub async fn remove_closed_and_publish(&self, id: &str, publish: impl FnOnce()) {
+        let mut entries = self.entries.lock().await;
+        entries.remove(id);
+        // Metadata replay and withdrawal share this publication fence. A view
+        // reopening during Stop must never receive a snapshot after its close.
+        publish();
     }
-    pub async fn snapshot(&self) -> Vec<LiveQuestion> {
-        self.entries
-            .lock()
-            .await
-            .values()
-            .map(|entry| entry.display.clone())
-            .collect()
+    pub async fn publish_snapshot(&self, mut publish: impl FnMut(&LiveQuestion)) {
+        let entries = self.entries.lock().await;
+        for entry in entries.values() {
+            publish(&entry.display);
+        }
     }
     pub async fn answer(&self, id: &str, answers: Vec<Vec<String>>) -> anyhow::Result<()> {
         let mut entries = self.entries.lock().await;

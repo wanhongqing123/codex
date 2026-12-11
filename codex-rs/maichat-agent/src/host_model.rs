@@ -46,6 +46,12 @@ impl MaichatModel {
             })
             .cli_overrides(vec![
                 ("model_providers.maichat".to_owned(), provider),
+                // MaiChat owns a live question/reply port in ordinary chats;
+                // do not require a TUI/plan-mode client to make it available.
+                (
+                    "features.default_mode_request_user_input".to_owned(),
+                    Value::Boolean(true),
+                ),
                 ("features.apps".to_owned(), Value::Boolean(false)),
                 (
                     "features.codex_apps_mcp_2026_07_28".to_owned(),

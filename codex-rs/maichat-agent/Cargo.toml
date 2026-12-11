@@ -9,11 +9,19 @@ name = "codex_maichat_agent"
 path = "src/lib.rs"
 crate-type = ["rlib", "cdylib"]
 
+[[bin]]
+name = "maichat-codex-helper"
+path = "src/bin/helper.rs"
+test = false
+bench = false
+
 [lints]
 workspace = true
 
 [dependencies]
 codex-core = { workspace = true }
+codex-apply-patch = { workspace = true }
+codex-utils-absolute-path = { workspace = true }
 codex-history = { workspace = true }
 codex-thread-store = { workspace = true }
 codex-protocol = { workspace = true }
@@ -30,6 +38,14 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
 
+[target.'cfg(target_os = "windows")'.dependencies]
+codex-sandboxing = { workspace = true }
+codex-windows-sandbox = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+codex-linux-sandbox = { workspace = true }
+
 [dev-dependencies]
+codex-utils-path-uri = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

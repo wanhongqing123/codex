@@ -61,6 +61,13 @@ fn wait(rx: &mpsc::Receiver<Value>, kind: &str) -> Value {
 
 #[test]
 fn direct_supplier_stream_uses_only_maichat_host_credentials() -> anyhow::Result<()> {
+    run_case(false)
+}
+#[test]
+fn normal_local_environment_uses_the_trimmed_helper_and_original_store() -> anyhow::Result<()> {
+    run_case(true)
+}
+fn run_case(local_execution: bool) -> anyhow::Result<()> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let url = format!("http://{}/v1", listener.local_addr()?);
     listener.set_nonblocking(true)?;
@@ -154,15 +161,19 @@ fn direct_supplier_stream_uses_only_maichat_host_credentials() -> anyhow::Result
         home.path().join("config.toml"),
         "[features]\nrespect_system_proxy=false\n",
     )?;
-    std::fs::write(
-        home.path().join("environments.toml"),
-        "default=\"none\"\ninclude_local=false\n",
-    )?;
+    if !local_execution {
+        std::fs::write(
+            home.path().join("environments.toml"),
+            "default=\"none\"\ninclude_local=false\n",
+        )?;
+    }
     let legacy = r#"{"OPENAI_API_KEY":"owned-legacy-codex-key"}"#;
     std::fs::write(home.path().join("auth.json"), legacy)?;
-    let options = serde_json::to_vec(
-        &json!({"storage_directory":home.path(),"workspace":workspace.path(),"account_generation":77,"model":{"id":"owned-model","base_url":url,"wire_api":"responses"}}),
-    )?;
+    let mut native_options = json!({"storage_directory":home.path(),"workspace":workspace.path(),"account_generation":77,"model":{"id":"owned-model","base_url":url,"wire_api":"responses"}});
+    if local_execution {
+        native_options["helper_executable"] = env!("CARGO_BIN_EXE_maichat-codex-helper").into();
+    }
+    let options = serde_json::to_vec(&native_options)?;
     let (tx, rx) = mpsc::channel::<Value>();
     let tx = Box::new(tx);
     let ctx = (&*tx as *const mpsc::Sender<Value>)
@@ -206,8 +217,20 @@ fn direct_supplier_stream_uses_only_maichat_host_credentials() -> anyhow::Result
     );
     let mut answer = false;
     let mut captured = Vec::new();
+    let mut observed_types = std::collections::VecDeque::new();
     loop {
-        let event = rx.recv_timeout(Duration::from_secs(20))?;
+        let event = rx.recv_timeout(Duration::from_secs(20)).map_err(|error|
+            anyhow::anyhow!("Owned completion timeout local={local_execution}; recent event types={observed_types:?}: {error}"))?;
+        if observed_types.len() == 16 {
+            observed_types.pop_front();
+        }
+        observed_types.push_back((
+            event["kind"].as_str().unwrap_or("").to_owned(),
+            event["payload"]["msg"]["type"]
+                .as_str()
+                .unwrap_or("")
+                .to_owned(),
+        ));
         assert_ne!(event["kind"], "error", "owned backend error: {event}");
         if event["kind"] == "core_event" {
             let msg = &event["payload"]["msg"];

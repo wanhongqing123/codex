@@ -235,8 +235,11 @@ fn install_session(
                         let thread = owner.clone();
                         watchers.push(JoinHandleGuard(tokio::spawn(async move {
                             closed.await;
-                            registry.remove_closed(&question.id).await;
-                            target.send("question_closed", "", &thread, question.id);
+                            registry
+                                .remove_closed_and_publish(&question.id, || {
+                                    target.send("question_closed", "", &thread, &question.id);
+                                })
+                                .await;
                         })));
                     }
                     Ok(None) => (),
@@ -422,9 +425,12 @@ async fn run(
                 thread_id,
             } => {
                 if let Some(session) = sessions.get(&thread_id) {
-                    for question in session.questions.snapshot().await {
-                        callback.send("question", &request_id, &thread_id, question);
-                    }
+                    session
+                        .questions
+                        .publish_snapshot(|question| {
+                            callback.send("question", &request_id, &thread_id, question);
+                        })
+                        .await;
                     callback.send("pending_questions_complete", &request_id, &thread_id, ());
                 } else {
                     callback.send("error", &request_id, &thread_id, "unknown_thread");
