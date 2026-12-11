@@ -8,6 +8,7 @@
 pub mod credentials;
 pub mod history;
 pub mod host_model;
+mod live;
 pub mod native;
 mod native_credentials;
 mod questions;

@@ -76,6 +76,8 @@ fn run_case(stop: bool, local_execution: bool) -> anyhow::Result<()> {
     let url = format!("http://{}/v1", listener.local_addr()?);
     listener.set_nonblocking(true)?;
     let (observed_tx, observed_rx) = mpsc::channel();
+    let http_rounds = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let server_rounds = std::sync::Arc::clone(&http_rounds);
     let server = std::thread::spawn(move || -> anyhow::Result<()> {
         for round in 0..if stop { 1 } else { 2 } {
             let deadline = std::time::Instant::now() + Duration::from_secs(20);
@@ -151,8 +153,13 @@ fn run_case(stop: bool, local_execution: bool) -> anyhow::Result<()> {
                 );
             }
             let item = if round == 0 && local_execution {
+                let command = if cfg!(windows) {
+                    "Write-Output 'Owned local execution'"
+                } else {
+                    "printf 'Owned local execution'"
+                };
                 json!({"type":"function_call", "id":"owned-local-item", "call_id":"owned-local-call",
-                       "name":"exec_command", "arguments":json!({"cmd":"printf 'Owned local execution'",
+                       "name":"exec_command", "arguments":json!({"cmd":command,
                        "login":false,"max_output_tokens":64}).to_string()})
             } else if round == 0 {
                 json!({"type":"function_call","id":"owned-question-item","call_id":"owned-ask-call",
@@ -179,6 +186,7 @@ fn run_case(stop: bool, local_execution: bool) -> anyhow::Result<()> {
                 sse
             )?;
             stream.flush()?;
+            server_rounds.store(round + 1, std::sync::atomic::Ordering::Relaxed);
             observed_tx.send(())?;
         }
         Ok(())
@@ -247,8 +255,21 @@ fn run_case(stop: bool, local_execution: bool) -> anyhow::Result<()> {
         let mut executed = false;
         let mut answered = false;
         let mut captured = Vec::new();
+        let mut observed_types = std::collections::VecDeque::new();
         loop {
-            let event = rx.recv_timeout(Duration::from_secs(20))?;
+            let event = rx.recv_timeout(Duration::from_secs(20)).map_err(|error| anyhow::anyhow!(
+                "Owned local completion timeout; HTTP rounds={}; recent event types={observed_types:?}: {error}",
+                http_rounds.load(std::sync::atomic::Ordering::Relaxed)))?;
+            if observed_types.len() == 16 {
+                observed_types.pop_front();
+            }
+            observed_types.push_back((
+                event["kind"].as_str().unwrap_or("").to_owned(),
+                event["payload"]["msg"]["type"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_owned(),
+            ));
             assert_ne!(event["kind"], "error", "Owned command failed: {event}");
             if event["kind"] != "core_event" {
                 continue;

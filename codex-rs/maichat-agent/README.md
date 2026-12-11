@@ -142,3 +142,15 @@ supplier loop and completes the assistant continuation. Ordinary host mode now
 enables Core's existing default-mode question feature because MaiChat owns its
 live reply port; no TUI mode is required. Approvals and full product/device
 acceptance remain distinct requirements.
+
+`live_snapshot` (optional native capability bit6) provides a bounded projection
+of the current turn for view reattachment. It is neither persisted history nor
+an execution/reply state machine. Its public item IDs/text and running-turn
+observation come from the original event pump, limited to150 items/4MiB; an
+exceeded budget returns an explicit resync error instead of truncation. It never
+replays input receipts, grants, question handles or terminal command outcomes.
+Publication shares the original event pump's display fence: hosts discard deltas
+before the snapshot response, install that baseline, then consume later deltas.
+Durable history still uses the original store and cursors. The ordinary Rust
+Core event endpoint is unchanged; the private native UI adapter omits unused
+raw model/reasoning/hook streams and output deltas from its GUI-bound callbacks.
