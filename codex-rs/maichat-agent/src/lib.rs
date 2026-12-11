@@ -34,6 +34,7 @@ use codex_protocol::protocol::SessionConfiguredEvent;
 /// Keep model, MCP and execution configuration in this engine's original core.
 pub struct MaichatEngine {
     manager: Arc<ThreadManager>,
+    storage_root: codex_utils_absolute_path::AbsolutePathBuf,
 }
 
 impl MaichatEngine {
@@ -80,7 +81,17 @@ impl MaichatEngine {
         );
         Ok(Self {
             manager: Arc::new(manager),
+            storage_root: config.codex_home.clone(),
         })
+    }
+
+    fn validate_configuration(&self, config: &codex_core::config::Config) -> anyhow::Result<()> {
+        host_model::validate(config)?;
+        anyhow::ensure!(
+            config.codex_home == self.storage_root,
+            "MaiChat engine account scope mismatch"
+        );
+        Ok(())
     }
 
     /// Catalog reads stay with the original account-scoped store. The native
@@ -121,6 +132,29 @@ impl MaichatEngine {
         config: codex_core::config::Config,
         id: ThreadId,
     ) -> anyhow::Result<MaichatAgent> {
+        self.resume_root(config, id, None).await
+    }
+
+    /// Same original paginated replay with the selected host's live credentials.
+    /// The original model/provider match and store writer checks still apply.
+    pub async fn resume_with_credentials(
+        &self,
+        config: codex_core::config::Config,
+        id: ThreadId,
+        provider: Arc<dyn credentials::MaichatCredentials>,
+    ) -> anyhow::Result<MaichatAgent> {
+        self.validate_configuration(&config)?;
+        let auth = credentials::manager(&config, provider);
+        self.resume_root(config, id, Some(auth)).await
+    }
+
+    async fn resume_root(
+        &self,
+        config: codex_core::config::Config,
+        id: ThreadId,
+        auth: Option<Arc<codex_login::AuthManager>>,
+    ) -> anyhow::Result<MaichatAgent> {
+        self.validate_configuration(&config)?;
         use codex_thread_store::{LoadThreadHistoryParams, ReadThreadParams};
         let store = self.manager.thread_store();
         let metadata = store
@@ -145,6 +179,7 @@ impl MaichatEngine {
             })
             .await?;
         let mut options = StartThreadOptions::new(config);
+        options.root_auth_manager = auth;
         options.initial_history =
             codex_history::InitialHistory::Resumed(codex_history::ResumedHistory {
                 conversation_id: id,
@@ -161,7 +196,29 @@ impl MaichatEngine {
     }
 
     pub async fn start(&self, options: StartThreadOptions) -> CodexResult<MaichatAgent> {
+        self.validate_configuration(&options.config).map_err(|_| {
+            codex_protocol::error::CodexErr::InvalidRequest(
+                "MaiChat engine account scope mismatch".to_owned(),
+            )
+        })?;
         MaichatAgent::start(Arc::clone(&self.manager), options).await
+    }
+
+    /// Select another host-owned supplier for a NEW root, sharing this same
+    /// manager/store/execution core. Credentials are not model configuration or
+    /// serialized values; children keep the original parent authority.
+    pub async fn start_with_credentials(
+        &self,
+        mut options: StartThreadOptions,
+        provider: Arc<dyn credentials::MaichatCredentials>,
+    ) -> CodexResult<MaichatAgent> {
+        self.validate_configuration(&options.config).map_err(|_| {
+            codex_protocol::error::CodexErr::InvalidRequest(
+                "MaiChat host-managed route is required".to_owned(),
+            )
+        })?;
+        options.root_auth_manager = Some(credentials::manager(&options.config, provider));
+        self.start(options).await
     }
 }
 

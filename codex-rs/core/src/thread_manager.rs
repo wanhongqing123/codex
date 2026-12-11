@@ -420,6 +420,10 @@ pub struct StartThreadOptions {
     /// Tool version captured by a host preparing a child on another runtime.
     pub inherited_multi_agent_version: Option<MultiAgentVersion>,
     pub config: Config,
+    /// Trusted embedded host credentials for a root session. Never serialized
+    /// or inherited from display/history data. An internal child must retain
+    /// its captured parent's authentication and cannot supply this override.
+    pub root_auth_manager: Option<Arc<AuthManager>>,
     /// Opt out of root enrollment unless managed policy requires propagation.
     pub prevent_daybreak_program_propagation_enrollment: bool,
     /// Trusted host country for the initial thread settings.
@@ -523,6 +527,7 @@ impl StartThreadOptions {
     pub fn new(config: Config) -> Self {
         Self {
             config,
+            root_auth_manager: None,
             prevent_daybreak_program_propagation_enrollment: false,
             request_country: codex_protocol::RequestCountry::default(),
             prompt_cache_key: PromptCacheKey::default(),
@@ -1635,6 +1640,15 @@ impl ThreadManager {
         options.session_source = Some(session_source);
         options.thread_source = thread_source;
         let parent = options.internal_parent.take();
+        let root_auth_manager = options.root_auth_manager.take();
+        if root_auth_manager.is_some()
+            && (parent.is_some()
+                || matches!(options.session_source, Some(SessionSource::Internal(_) | SessionSource::SubAgent(_))))
+        {
+            return Err(CodexErr::InvalidRequest(
+                "internal sessions must retain parent credentials".to_owned(),
+            ));
+        }
         if parent.is_some()
             && (!matches!(options.session_source, Some(SessionSource::Internal(_)))
                 || matches!(options.initial_history, InitialHistory::Resumed(_)))
@@ -1655,7 +1669,7 @@ impl ThreadManager {
             let agent_control = self.agent_control_for_config(&options.config);
             let mut request = ThreadSpawnRequest::new(
                 options,
-                Arc::clone(&self.state.auth_manager),
+                root_auth_manager.unwrap_or_else(|| Arc::clone(&self.state.auth_manager)),
                 agent_control,
             );
             request.forked_from_thread_id = forked_from_thread_id;
@@ -2697,6 +2711,11 @@ impl ThreadManagerState {
     }
 
     async fn spawn_thread_inner(&self, mut request: ThreadSpawnRequest) -> CodexResult<NewThread> {
+        if request.options.root_auth_manager.is_some() {
+            return Err(CodexErr::InvalidRequest(
+                "root credentials require root admission".to_owned(),
+            ));
+        }
         let cancellation = request
             .options
             .config
@@ -2767,6 +2786,7 @@ impl ThreadManagerState {
         let StartThreadOptions {
             inherited_multi_agent_version,
             mut config,
+            root_auth_manager: _, // Already claimed by root admission into request.auth_manager.
             prevent_daybreak_program_propagation_enrollment,
             request_country,
             prompt_cache_key,

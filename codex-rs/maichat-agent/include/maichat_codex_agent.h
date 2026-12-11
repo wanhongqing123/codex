@@ -39,6 +39,8 @@ typedef int32_t (*maichat_codex_credential_callback)(uint64_t account_generation
  * context_window?,reasoning_efforts?:string[],supports_images?:bool}. The host owns the
  * model route. Storage retains backend history/MCP configuration, not Codex login.
  * Credentials are mandatory host callbacks; no auth.json/keyring/env fallback.
+ * SQLite/log roots are forced to the host storage directory, not an inherited
+ * CODEX_SQLITE_HOME. Resolved account-root mismatches fail before any DB opens.
  * Without executor paths configure environments without a local executor.
  * Creation returns a handle; ready/error comes asynchronously, potentially
  * before this call returns. Initialize both contexts before calling.

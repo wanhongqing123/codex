@@ -191,3 +191,25 @@ tokens; the owned fixture uses1048576.) No extra reasoning-summary capability
 is inferred from effort support. Ordinary Core prompts/tools remain original.
 The owned supplier control asserts the actual high-effort request; separate
 config controls preserve a full host window and text-only modality.
+
+
+The embedded host explicitly fixes `sqlite_home` and `log_dir` to its account
+storage root. Merely overriding `codex_home` does not override the independent
+`CODEX_SQLITE_HOME` environment setting. Resolved DB/log roots are checked before
+`init_state_db`, and a manager rejects another account root before starting or
+resuming. Conflicting managed paths fail closed. Earlier temporary-home fixtures
+inherited that independent SQLite setting: their execution/auth receipts do not
+prove account storage isolation. The retained owned-directory parent control
+fails the exact path assertion before opening a DB; restored code passes and
+leaves the foreign directory empty. No ambient DB is deleted or rewritten for
+cleanup.
+
+The ordinary Rust API can start/resume a new root with its selected host-owned
+credentials, sharing the original manager/store/execution core. This reuses Core
+root admission; the credential object is not serialized or part of UI data.
+Internal/child sessions cannot replace their captured parent credentials. The
+owned control runs supplierA andB concurrently, closes/resumesB with the same
+original ID, verifies all three actual endpoint/key pairs and exactly two
+ordinary catalog threads. Parent-auth inheritance and hidden-internal-session
+Core controls remain independent checks. The native routed callback/model UI is
+still separate pending work; existing C ABI capabilities do not advertise it.

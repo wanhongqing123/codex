@@ -142,6 +142,9 @@ fn host_model_metadata_overrides_existing_codex_defaults() -> anyhow::Result<()>
                     .config_builder(home.path().to_owned(), workspace.path().to_owned(), None)
                     .build()
                     .await?;
+                assert_eq!(config.sqlite.home(), config.codex_home.as_path());
+                assert_eq!(config.log_dir, home.path().join("log"));
+                assert!(config.sqlite.logs_db_path().starts_with(home.path()));
                 assert_eq!(config.model_reasoning_effort, Some(ReasoningEffort::Low));
                 assert_eq!(config.model_context_window, Some(4096));
                 selected.apply_model_settings(&mut config);
@@ -160,6 +163,23 @@ fn host_model_metadata_overrides_existing_codex_defaults() -> anyhow::Result<()>
                     config.model_reasoning_effort.is_none()
                         && config.model_context_window.is_none()
                 );
+                std::fs::write(home.path().join("environments.toml"), "default=\"none\"\ninclude_local=false\n")?;
+                let other_home = TempDir::new()?;
+                let other = selected.config_builder(other_home.path().to_owned(), workspace.path().to_owned(), None).build().await?;
+                let foreign_db = other.sqlite.state_db_path();
+                assert!(!foreign_db.exists());
+                let environments = Arc::new(codex_exec_server::EnvironmentManager::from_codex_home(
+                    config.codex_home.clone(), None, config.http_client_factory()).await?);
+                config.sqlite = other.sqlite;
+                struct UnusedCredential;
+                impl codex_maichat_agent::credentials::MaichatCredentials for UnusedCredential {
+                    fn credential(&self, _: bool) -> codex_maichat_agent::credentials::CredentialFuture<'_> {
+                        Box::pin(async { Err(codex_maichat_agent::credentials::CredentialError::Unavailable) })
+                    }
+                }
+                assert!(codex_maichat_agent::MaichatEngine::from_config(&config, environments,
+                    Arc::new(codex_extension_api::ExtensionRegistryBuilder::new().build()), Arc::new(UnusedCredential)).await.is_err());
+                assert!(!foreign_db.exists(), "foreign database opened before owner validation");
                 Ok(())
             }))
         })?

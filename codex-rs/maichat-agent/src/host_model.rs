@@ -87,6 +87,10 @@ impl MaichatModel {
             ("requires_openai_auth".to_owned(), Value::Boolean(true)),
             ("supports_websockets".to_owned(), Value::Boolean(false)),
         ]));
+        // This host's account root owns every DB/log path. CODEX_SQLITE_HOME
+        // may be inherited from a developer shell and is not an account scope.
+        let sqlite_home = storage.to_string_lossy().into_owned();
+        let log_dir = storage.join("log").to_string_lossy().into_owned();
         ConfigBuilder::default()
             .codex_home(storage)
             .harness_overrides(ConfigOverrides {
@@ -98,6 +102,8 @@ impl MaichatModel {
             })
             .cli_overrides(vec![
                 ("model_providers.maichat".to_owned(), provider),
+                ("sqlite_home".to_owned(), Value::String(sqlite_home)),
+                ("log_dir".to_owned(), Value::String(log_dir)),
                 // MaiChat owns a live question/reply port in ordinary chats;
                 // do not require a TUI/plan-mode client to make it available.
                 (
@@ -122,6 +128,17 @@ impl MaichatModel {
 }
 
 pub(crate) fn validate(config: &Config) -> anyhow::Result<()> {
+    // Validate before init_state_db/ThreadStoreBuilder. Unknown managed paths
+    // or non-UTF8 override mismatches must fail before opening any foreign DB.
+    anyhow::ensure!(
+        config.sqlite.home() == config.codex_home.as_path()
+            && config.log_dir == config.codex_home.join("log").to_path_buf()
+            && config
+                .sqlite
+                .logs_db_path()
+                .starts_with(config.codex_home.as_path()),
+        "MaiChat account-owned database and log roots are required"
+    );
     let provider = &config.model_provider;
     let alternate_auth = provider.env_key.is_some()
         || provider.auth.is_some()
