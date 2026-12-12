@@ -10,6 +10,9 @@ by the parent's exact gitlink. Use upstream Rust style and the pinned toolchain.
   couple the shared UI/protocol to MCP.
 - MaiChat owns account login, model routes, credentials and refresh. No Codex or
   ChatGPT login, auth.json/keyring/login-environment fallback is selected.
+- The public host lifecycle/credential/event interface is standard C++17 in
+  cpp/, without Qt or a MaiAgent instance. Platforms adapt loading and wake
+  scheduling; keep callback retention and queue bounds in the shared runtime.
 - Keep account database/log roots and callback generation/lifetime fences. Tests
   use owned temporary directories and loopback suppliers, never real chats,
   paid model requests, or a user's active desktop/App without authorization.

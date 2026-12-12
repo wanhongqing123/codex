@@ -1,0 +1,51 @@
+# Portable C++ host interface
+
+`codex_agent_cpp` is the public C++ ownership interface to the embedded Codex
+runtime. It uses the C++17 standard library and the original C ABI. It has no Qt,
+MaiAgent, UI, model-client, or platform event-loop dependency.
+
+```text
+Desktop Qt / future iOS / future Android adapters
+                       |
+        codex_agent::Runtime + Credentials (C++17)
+                       |
+                original C ABI
+                       |
+               in-process Rust Codex
+```
+
+The platform supplies a resolved `NativeApi`, a shared module-lifetime token,
+host credentials, and a wake callback that schedules delivery on its event loop.
+It may use static linking instead of a dynamic loader. The wake callback can run
+on a backend worker, including before `start` returns; it must not synchronously
+call back into Runtime. Runtime owns the credentials and callback context until
+native shutdown succeeds. `beginShutdown` immediately cancels acquisition and
+detaches events; the host schedules repeated nonblocking `pollShutdown` calls.
+It must keep Runtime alive while shutdown is busy. An abandoned busy instance
+retains its contexts until process exit rather than freeing native callback data.
+
+`takeEvents` returns ordered original-backend JSON, bounded to 128 events and
+8 MiB. Wake scheduling is coalesced for each pending batch. Overflow discards the
+entire batch and blocks ordinary work; explicit Interrupt remains available.
+The host must detach/reopen the source using the original snapshot contract.
+The JSON contract is documented in
+`../codex-rs/maichat-agent/include/maichat_codex_agent.h`. This is a backend API;
+MaiChat's typed, backend-neutral conversation protocol remains a separate layer.
+Qt model menus, presentation and supplier/account-service adapters stay in the
+desktop host. This extraction does not claim mobile platform integration.
+
+Host tools are **not registered** by this interface. The user selects the initial
+common-tool scope before integration; linking this target grants no tools,
+permission decisions, account-data access, or additional model authentication.
+
+Standalone verification (no Qt or Rust build required):
+
+```sh
+cmake -S cpp -B <owned-existing-cpp-build> -DCMAKE_BUILD_TYPE=Release
+cmake --build <owned-existing-cpp-build> --parallel 3
+ctest --test-dir <owned-existing-cpp-build> --output-on-failure
+```
+
+The owned ABI fixture checks callback ordering, byte/count bounds, Stop under
+overflow, unknown/replaced credential routes and cancellation while native
+shutdown is busy. Real native-library tests are run separately by the host.

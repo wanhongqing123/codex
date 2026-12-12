@@ -10,7 +10,8 @@
     "Cargo-classified unused Git patch declarations removed",
     "Cargo directory-source replacements under codex-rs/rust-vendor and offline mode",
     "Independent Agent module layout, byte-preserving checkout attributes, module docs and non-self-referential exporter manifest",
-    "Normalize the derived lockfile trailing whitespace without changing package entries"
+    "Normalize the derived lockfile trailing whitespace without changing package entries",
+    "Portable C++17 host runtime, credential callback ownership and bounded event queue in cpp/; platform loading/scheduling stay outside the module"
   ],
   "removedLockPackages": 309,
   "removedUnusedPatches": [
@@ -815,8 +816,8 @@
       "sha256": "9d71575ecfd9a843fc1677b0efb08053c6ba9fd686a0de1a6f5382fd3c220915"
     },
     "README.md": {
-      "bytes": 1956,
-      "sha256": "e85eb8568db2991579d4796ee7b99750d33e4db8f8d6e937bd33ccbf91b55204"
+      "bytes": 2172,
+      "sha256": "4af98997d4e5e4c15bfb492bf7e13894f4932e7373620aa1f41fc373b1f2821a"
     },
     "SECURITY.md": {
       "bytes": 923,
@@ -25711,12 +25712,40 @@
       "sha256": "fd336afb41bf375dbc7093bd3b76579e17f249eec9f25cc38ff8525cb4aaa81b"
     },
     "AGENTS.md": {
-      "bytes": 1657,
-      "sha256": "40f6ee37c4332514fcba61d96ec988ab339263a04cea0002b5243bdd2c47ce0d"
+      "bytes": 1887,
+      "sha256": "9054568752e4873f03cb4a7ba1b570703de4b53ddf76445117f3d9e0119b2955"
     },
     "CLAUDE.md": {
-      "bytes": 1657,
-      "sha256": "40f6ee37c4332514fcba61d96ec988ab339263a04cea0002b5243bdd2c47ce0d"
+      "bytes": 1887,
+      "sha256": "9054568752e4873f03cb4a7ba1b570703de4b53ddf76445117f3d9e0119b2955"
+    },
+    "cpp/CMakeLists.txt": {
+      "bytes": 890,
+      "sha256": "2a4b6957b1254ee685cbdd3ee4508f97e9ce4ae83e325b50b5e03c023722ef4d"
+    },
+    "cpp/README.md": {
+      "bytes": 2619,
+      "sha256": "a83e5aeeb7cb3a7a7ce2acf769a7ca9dd5240478ab204331acad465fc535868b"
+    },
+    "cpp/include/CodexAgent/Credentials.h": {
+      "bytes": 1322,
+      "sha256": "0287fabf064bfa840fe5a42061c2871946b813fa2d12c76af6cf98b6767cf570"
+    },
+    "cpp/include/CodexAgent/Runtime.h": {
+      "bytes": 2870,
+      "sha256": "150e8f5c493c49829ca2c49959ea9c5c8e852faae60ec5ebc53e1a3861768a26"
+    },
+    "cpp/src/Credentials.cpp": {
+      "bytes": 2113,
+      "sha256": "598c024abaa3f75f230d80f47b37f9fc6e454539f89a39e68469f673f1466db6"
+    },
+    "cpp/src/Runtime.cpp": {
+      "bytes": 6640,
+      "sha256": "a84088c786d499f9fefadca9ccc6af4cd8b779647659f4f5dd945307385a75e8"
+    },
+    "cpp/tests/RuntimeTest.cpp": {
+      "bytes": 9997,
+      "sha256": "b9e933cde5266c99eac1daf74bc2b0c2c7c8e2ca0d4371f9fd68bf6d11173092"
     }
   },
   "symlinks": {

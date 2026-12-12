@@ -42,3 +42,7 @@ submodules or alternate Agent execution core are added.
 module version is the Git commit pinned by the parent, not the source-base ID.
 Keep upstream `LICENSE`, `NOTICE` and retained component notices. See
 `codex-rs/maichat-agent/README.md` for the host API and verification boundaries.
+
+The portable C++ host interface is in [`cpp/`](cpp/README.md). It owns runtime
+lifecycle, bounded event delivery and host credential callbacks without Qt;
+platform adapters supply loading and event-loop scheduling.
