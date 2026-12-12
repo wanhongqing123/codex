@@ -9,7 +9,8 @@
     "Unused lock packages pruned offline; retained versions/sources/checksums unchanged",
     "Cargo-classified unused Git patch declarations removed",
     "Cargo directory-source replacements under codex-rs/rust-vendor and offline mode",
-    "Independent Agent module layout, byte-preserving checkout attributes, module docs and non-self-referential exporter manifest"
+    "Independent Agent module layout, byte-preserving checkout attributes, module docs and non-self-referential exporter manifest",
+    "Normalize the derived lockfile trailing whitespace without changing package entries"
   ],
   "removedLockPackages": 309,
   "removedUnusedPatches": [
@@ -958,8 +959,8 @@
       "sha256": "540f0360dbe4f66926020ab35a290f16db147eafa4e3de926e364d8eec55ad88"
     },
     "codex-rs/Cargo.lock": {
-      "bytes": 333653,
-      "sha256": "4a4fdcf09e03e7273aa01bb8c46f331b6464fae6e161e7d8fa7830b49e2a00f2"
+      "bytes": 333652,
+      "sha256": "18c325b87f5f53d5e9f60b007d8056b122928d9bb02108e4f4799ee57a6a8538"
     },
     "codex-rs/Cargo.toml": {
       "bytes": 22945,
