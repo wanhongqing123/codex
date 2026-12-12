@@ -13,7 +13,9 @@
     "Normalize the derived lockfile trailing whitespace without changing package entries",
     "Portable C++17 host runtime, credential callback ownership and bounded event queue in cpp/; platform loading/scheduling stay outside the module",
     "Opt-in host dynamic tools bound to original Core waiters/cancellation with one-use identities, live approvals, host-only grant markers and bounded result submission; publish tool rows before controls",
-    "Portable routed resolver overload for existing mobile account services, retaining callbacks through busy native shutdown"
+    "Portable routed resolver overload for existing mobile account services, retaining callbacks through busy native shutdown",
+    "Use existing rustix FileType normalization for no-follow Unix metadata/removal, preserving link rejection across Android ARM32 libc mode-width differences",
+    "Retain an exact 10-word PagableArcInner footprint assertion for Android ARM32; keep existing 64-bit and other 32-bit assertions and paging behavior unchanged"
   ],
   "removedLockPackages": 309,
   "removedUnusedPatches": [
@@ -14694,8 +14696,8 @@
       "sha256": "33ebd92d1099bf86129f8aab9f91bcf276b57286cf14c96d4e351b8ff026bb4b"
     },
     "codex-rs/exec-server/src/no_follow/unix.rs": {
-      "bytes": 14759,
-      "sha256": "a2f42b7b2abbdd1b882bbfa4a2c8be23de7dda496ca9844f8773a147a2ee7db0"
+      "bytes": 15060,
+      "sha256": "a85db251445aac0c83959bd4317af63039373460af75ec5584660ba9548c4a55"
     },
     "codex-rs/exec-server/src/no_follow/windows.rs": {
       "bytes": 18577,
@@ -25758,5 +25760,17 @@
     "codex-rs/vendor/bubblewrap/LICENSE": "COPYING"
   },
   "boundary": "Source export only; registry/git crate vendor and target builds are separate",
-  "layout": "Independent sibling CodexAgent Git submodule; actual module commit is pinned by parent gitlink"
+  "layout": "Independent sibling CodexAgent Git submodule; actual module commit is pinned by parent gitlink",
+  "vendorPatches": [
+    {
+      "crate": "pagable",
+      "version": "0.4.1",
+      "path": "codex-rs/rust-vendor/pagable-0.4.1/src/pagable_arc.rs",
+      "upstreamFileSHA256": "69095fa9f4b65787260c60167e8b89fe384902ecb85dbd9233986af9b10f3633",
+      "patchedFileSHA256": "b059c8be00bb285ca009ccdd60dad58e1369fcc1f5e0e3b8f8110f04df3971f0",
+      "directoryChecksumFileUpdated": true,
+      "upstreamPackageChecksumUnchanged": "3658968938a4d1eaa1987e69dcd84b01fb067c5b3416dccc8d71373b6ded6821",
+      "reason": "Android ARM32 native footprint is 40 bytes; keep strict target-specific size checks without changing data layout or runtime code."
+    }
+  ]
 }
