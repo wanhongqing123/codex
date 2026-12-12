@@ -12,7 +12,8 @@
     "Independent Agent module layout, byte-preserving checkout attributes, module docs and non-self-referential exporter manifest",
     "Normalize the derived lockfile trailing whitespace without changing package entries",
     "Portable C++17 host runtime, credential callback ownership and bounded event queue in cpp/; platform loading/scheduling stay outside the module",
-    "Opt-in host dynamic tools bound to original Core waiters/cancellation with one-use identities, live approvals, host-only grant markers and bounded result submission; publish tool rows before controls"
+    "Opt-in host dynamic tools bound to original Core waiters/cancellation with one-use identities, live approvals, host-only grant markers and bounded result submission; publish tool rows before controls",
+    "Portable routed resolver overload for existing mobile account services, retaining callbacks through busy native shutdown"
   ],
   "removedLockPackages": 309,
   "removedUnusedPatches": [
@@ -25725,28 +25726,28 @@
       "sha256": "2a4b6957b1254ee685cbdd3ee4508f97e9ce4ae83e325b50b5e03c023722ef4d"
     },
     "cpp/README.md": {
-      "bytes": 3397,
-      "sha256": "75f6c004d0312b4c151226fd78065760fd2221ff0532ba56d796a52115feefc8"
+      "bytes": 3953,
+      "sha256": "9b56fbb3318df16099ade6fa2abb29cafa1e91690ea3bcdd89efaff21206a680"
     },
     "cpp/include/CodexAgent/Credentials.h": {
       "bytes": 1322,
       "sha256": "0287fabf064bfa840fe5a42061c2871946b813fa2d12c76af6cf98b6767cf570"
     },
     "cpp/include/CodexAgent/Runtime.h": {
-      "bytes": 3171,
-      "sha256": "34e58d37a358f172f852da67d5748a4be2e0d8e07b218aa5e08b812cbb2bf22a"
+      "bytes": 3711,
+      "sha256": "8059be5b633e1570d428af87a4ab97ee20deaf0fe94d9fae188e0fb63ac2de0b"
     },
     "cpp/src/Credentials.cpp": {
       "bytes": 2113,
       "sha256": "598c024abaa3f75f230d80f47b37f9fc6e454539f89a39e68469f673f1466db6"
     },
     "cpp/src/Runtime.cpp": {
-      "bytes": 6839,
-      "sha256": "232cf47ae09b66ad5f143a22590262bcab5a61f29923da32001b26d0fd23660d"
+      "bytes": 7880,
+      "sha256": "63aebb7719d53e570cd2c438140c943d41e40143817d7fcc80c2435d906c80fa"
     },
     "cpp/tests/RuntimeTest.cpp": {
-      "bytes": 9997,
-      "sha256": "b9e933cde5266c99eac1daf74bc2b0c2c7c8e2ca0d4371f9fd68bf6d11173092"
+      "bytes": 11905,
+      "sha256": "0490db118c5924ff3e4e4b636b8cf7e8be3251b3d91de48a20e3e2ba63d018d4"
     },
     "codex-rs/maichat-agent/src/host_tools.rs": {
       "bytes": 7636,

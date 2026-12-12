@@ -12,6 +12,8 @@ struct Runtime::State {
   std::uint64_t handle = 0;
   std::shared_ptr<Credentials> credentials;
   CredentialRoutes routes; // Immutable once passed to native create.
+  RoutedResolver resolver;
+  std::function<void()> revoke;
   std::mutex mutex;
   Wake wake;
   std::vector<std::string> events;
@@ -75,8 +77,22 @@ bool Runtime::startRouted(std::string_view options,
 bool Runtime::supports(std::uint64_t capability) const {
   return !state_->closing && (state_->capabilities & capability) == capability;
 }
+bool Runtime::startRouted(std::string_view options, RoutedResolver resolver,
+                          std::function<void()> revoke) {
+  const auto &s = state_;
+  if (s->closing || s->handle || !resolver || !s->api.createRouted ||
+      !s->api.dispatch || !s->api.destroy || !(s->capabilities & 128))
+    return false;
+  s->resolver = std::move(resolver);
+  s->revoke = std::move(revoke);
+  return s->api.createRouted(
+             reinterpret_cast<const std::uint8_t *>(options.data()),
+             options.size(), event, s.get(), routedCredential, s.get(),
+             &s->handle) == 0;
+}
 bool Runtime::supportsModelConfiguration() const {
-  return supports(128) && state_->api.createRouted && !state_->routes.empty();
+  return supports(128) && state_->api.createRouted &&
+         (!state_->routes.empty() || state_->resolver);
 }
 bool Runtime::dispatchJson(std::string_view command, DispatchKind kind) {
   return submitJson(command, kind) == 0;
@@ -173,6 +189,9 @@ Runtime::routedCredential(std::uint64_t generation, const std::uint8_t *name,
       return 2;
     const auto &s = *static_cast<const State *>(context);
     const std::string binding(reinterpret_cast<const char *>(name), length);
+    if (s.resolver)
+      return s.resolver(generation, binding, refresh, output, capacity,
+                        written);
     const auto route = s.routes.find(binding);
     if (route == s.routes.end() || !route->second)
       return 2;
@@ -200,6 +219,11 @@ void Runtime::beginShutdown() {
   for (const auto &route : state_->routes)
     if (route.second)
       route.second->cancel();
+  if (state_->revoke) {
+    // Host revocation is advisory and must not unwind the destructor. Native
+    // callback retention still lasts until destroy succeeds even if it throws.
+    try { state_->revoke(); } catch (...) {}
+  }
 }
 
 bool Runtime::pollShutdown() {

@@ -33,6 +33,9 @@ class Runtime final {
 public:
   using CredentialRoutes = std::map<std::string, std::shared_ptr<Credentials>>;
   using Wake = std::function<void()>;
+  using RoutedResolver =
+      std::function<std::int32_t(std::uint64_t, std::string_view, std::uint32_t,
+                                 std::uint8_t *, std::size_t, std::size_t *)>;
   enum class DispatchKind { Command, Interrupt, ToolResult };
   struct Events {
     std::vector<std::string> json;
@@ -49,6 +52,11 @@ public:
   bool start(std::string_view optionsJson,
              std::shared_ptr<Credentials> credentials);
   bool startRouted(std::string_view optionsJson, CredentialRoutes credentials);
+  // Native mobile hosts may supply their existing account resolver directly.
+  // Captures, including the resolver context, remain alive through shutdown.
+  // revoke must be nonblocking and must not destroy the borrowed context.
+  bool startRouted(std::string_view optionsJson, RoutedResolver resolver,
+                   std::function<void()> revoke);
   bool supports(std::uint64_t capability) const;
   bool supportsModelConfiguration() const;
   bool dispatchJson(std::string_view command,

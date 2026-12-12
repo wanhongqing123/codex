@@ -229,11 +229,57 @@ void unknownRouteAndCapabilityFailClosed() {
   check(status == 2 && written == 0, "foreign account generation accepted");
   check(!runtime.start("{}", credentials()), "live engine started twice");
 }
+void mobileResolverRetainsItsContextThroughBusyShutdown() {
+  Native native;
+  bool revoked = false;
+  auto context = std::make_shared<int>(42);
+  std::weak_ptr<int> retained = context;
+  auto runtime = std::make_unique<Runtime>(
+      native.api(), std::make_shared<int>(1), 511, [] {});
+  check(runtime->startRouted(
+            "{}",
+            [context, &revoked](std::uint64_t generation,
+                                std::string_view binding, std::uint32_t,
+                                std::uint8_t *output, std::size_t capacity,
+                                std::size_t *written) {
+              *written = 0;
+              if (revoked)
+                return std::int32_t(3);
+              if (generation != 7 || binding != "fixture" || capacity < 1)
+                return std::int32_t(2);
+              output[0] = 'k';
+              *written = 1;
+              return std::int32_t(0);
+            },
+            [&] { revoked = true; }),
+        "mobile resolver rejected");
+  context.reset();
+  check(runtime->supportsModelConfiguration(),
+        "raw resolver lost routed capability");
+  std::uint8_t output[8];
+  std::size_t written = 0;
+  check(native.routed(7, reinterpret_cast<const std::uint8_t *>("fixture"), 7,
+                      0, output, sizeof(output), &written,
+                      native.credentialContext) == 0 &&
+            written == 1,
+        "mobile resolver not called");
+  native.busy.store(true);
+  runtime->beginShutdown();
+  check(revoked && !runtime->pollShutdown() && !retained.expired(),
+        "busy native lost mobile resolver context");
+  native.busy.store(false);
+  check(runtime->pollShutdown(), "mobile native shutdown failed");
+  runtime.reset();
+  check(retained.expired(),
+        "mobile resolver context retained after completion");
+}
 } // namespace
 
 int main() {
   const std::pair<const char *, void (*)()> tests[] = {
       {"ordered worker delivery", orderedWorkerDelivery},
+      {"mobile resolver context lifetime",
+       mobileResolverRetainsItsContextThroughBusyShutdown},
       {"overflow preserves Stop", overflowKeepsStop},
       {"byte budget boundary", byteBudgetBoundary},
       {"canceled acquisition lifetime", canceledAcquisitionRetainsContexts},

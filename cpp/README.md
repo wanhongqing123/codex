@@ -60,3 +60,11 @@ ctest --test-dir <owned-existing-cpp-build> --output-on-failure
 The owned ABI fixture checks callback ordering, byte/count bounds, Stop under
 overflow, unknown/replaced credential routes and cancellation while native
 shutdown is busy. Real native-library tests are run separately by the host.
+
+Mobile hosts may use the `RoutedResolver` overload of `startRouted` to adapt
+their existing account-service callback without duplicating credential caches.
+The resolver receives the original generation, route binding and forced-refresh
+flag, and writes only to the borrowed bounded output buffer during that call.
+The host supplies a nonblocking revocation callback and keeps captured platform
+contexts alive until native shutdown succeeds. This overload grants no tools or
+login fallback and does not turn platform compilation into mobile UI acceptance.
