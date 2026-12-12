@@ -134,7 +134,7 @@ async fn blocked_copy_allows_overlay_exit_rejects_backlog_and_wakes_completion()
         ),
         /*replay_kind*/ None,
     );
-    app.chat_widget = Box::new(chat);
+    app.chat_widget = chat;
     app.app_event_tx = tx;
     let mut app_server = crate::start_embedded_app_server_for_picker(&app.config)
         .await

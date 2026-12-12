@@ -34,36 +34,9 @@ async fn authoritative_commentary_survives_empty_stream_and_keeps_surrounding_hi
         while let Ok(event) = rx.try_recv() {
             match event {
                 AppEvent::InsertHistoryCell(cell) => app.insert_history_cell(&mut tui, cell),
-                AppEvent::ConsolidateAgentMessage {
-                    message_id,
-                    emitted_cells,
-                    phase,
-                    interrupted_item,
-                    source,
-                    copy_source,
-                    cwd,
-                    inline_visualization_context,
-                    scrollback_reflow,
-                    deferred_history_cell,
-                } => {
-                    // Match the production boundary, including controller fragment limits,
-                    // host correlation, phase and interruption metadata on the source cell.
-                    let mut cell = history_cell::AgentMarkdownCell::new_with_inline_visualizations(
-                        source,
-                        &cwd,
-                        inline_visualization_context,
-                    )
-                    .with_copy_source(copy_source);
-                    cell.phase = phase;
-                    cell.interrupted_item = interrupted_item;
-                    app.handle_consolidate_agent_message(
-                        &mut tui,
-                        message_id,
-                        cell,
-                        emitted_cells,
-                        scrollback_reflow,
-                        deferred_history_cell,
-                    )?;
+                event @ AppEvent::ConsolidateAgentMessage { .. } => {
+                    // Use the production view-history boundary, including the completed item identity.
+                    app.apply_stream_event(&mut tui, event)?;
                 }
                 _ => {}
             }

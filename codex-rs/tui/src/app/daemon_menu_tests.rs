@@ -66,7 +66,7 @@ async fn daemon_version_notice_preserves_manual_update_guidance() {
 async fn daemon_menu_is_read_only_and_confirmation_can_cancel_or_handoff() {
     let mut app = make_test_app().await;
     let (chat, _, mut rx, _) = make_chatwidget_manual_with_sender().await;
-    *app.chat_widget = chat;
+    app.chat_widget = chat;
     let package = tempfile::tempdir().unwrap();
     std::fs::create_dir(package.path().join("bin")).unwrap();
     std::fs::write(package.path().join("bin/codex"), "CLI").unwrap();
@@ -302,7 +302,7 @@ async fn unavailable_daemon_menu_offers_guidance_without_update_actions() {
     app.daemon_cli_executable =
         Some(AbsolutePathBuf::from_absolute_path(std::env::current_exe().unwrap()).unwrap());
     let (chat, _, mut rx, _) = make_chatwidget_manual_with_sender().await;
-    *app.chat_widget = chat;
+    app.chat_widget = chat;
     app.app_server_target = AppServerTarget::Remote {
         endpoint: crate::RemoteAppServerEndpoint::WebSocket {
             websocket_url: "ws://example.test:1234".into(),

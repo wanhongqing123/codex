@@ -8,7 +8,7 @@ use pretty_assertions::assert_eq;
 
 const SAFETY_BUFFERING_HEADER_TEXT: &str = "Giving this request a little extra thought";
 
-fn thread_settings_for_test(
+pub(super) fn thread_settings_for_test(
     model: &str,
     thread_id: ThreadId,
 ) -> codex_app_server_protocol::ThreadSettingsUpdatedNotification {
@@ -284,6 +284,7 @@ fn start_safety_buffering_test_turn(
         ServerNotification::TurnStarted(TurnStartedNotification {
             thread_id: thread_id.to_string(),
             turn: AppServerTurn {
+                client_turn_id: None,
                 root_turn_id: None,
                 id: turn_id.to_string(),
                 items_view: codex_app_server_protocol::TurnItemsView::Full,
@@ -473,6 +474,42 @@ async fn safety_buffering_retry_confirmation_closes_when_turn_completes() {
 
     assert!(!render_bottom_popup(&chat, /*width*/ 80).contains("Stop this attempt and retry?"));
     assert!(!chat.can_retry_safety_buffered_turn(turn_id));
+}
+
+#[tokio::test]
+async fn safety_buffering_retry_does_not_enable_daybreak() {
+    let (mut chat, _rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    set_chatgpt_auth(&mut chat);
+    chat.set_feature_enabled(Feature::CliDaybreak, /*enabled*/ true);
+    let mut faster = get_available_model(&chat, "gpt-5.5");
+    faster.model = "red-only".into();
+    faster.available_access_programs = Some(codex_protocol::openai_models::ModelAccessPrograms {
+        daybreak_availability: Default::default(),
+        cyber: vec![codex_protocol::turn_input::CyberAccessProgram::DaybreakRed],
+    });
+    set_test_model_catalog(&mut chat, vec![faster]);
+    let (thread_id, turn_id, turn) = start_safety_buffering_test_turn(&mut chat, &mut op_rx);
+    let notification = safety_buffering_notification(thread_id, turn_id, Some("red-only"));
+    for enabled in [false, true, false] {
+        chat.set_daybreak_enabled(enabled);
+        chat.handle_server_notification(
+            ServerNotification::ModelSafetyBufferingUpdated(notification.clone()),
+            /*replay_kind*/ None,
+        );
+        let popup = render_bottom_popup(&chat, /*width*/ 80);
+        assert!(popup.contains(SAFETY_BUFFERING_HEADER_TEXT));
+        assert_eq!(popup.contains("Retry with a faster model"), enabled);
+    }
+
+    // A confirmation queued while On must not survive the switch back to Off.
+    chat.confirm_safety_buffered_retry(
+        thread_id,
+        turn_id.into(),
+        "red-only".into(),
+        turn,
+        UserMessage::from("Explain the request"),
+    );
+    assert!(!render_bottom_popup(&chat, /*width*/ 80).contains("Stop this attempt and retry?"));
 }
 
 #[tokio::test]
@@ -1149,6 +1186,7 @@ async fn live_app_server_turn_completed_clears_working_status_after_answer_item(
         ServerNotification::TurnStarted(TurnStartedNotification {
             thread_id: "thread-1".to_string(),
             turn: AppServerTurn {
+                client_turn_id: None,
                 root_turn_id: None,
                 id: "turn-1".to_string(),
                 items_view: codex_app_server_protocol::TurnItemsView::Full,
@@ -1199,6 +1237,7 @@ async fn live_app_server_turn_completed_clears_working_status_after_answer_item(
         ServerNotification::TurnCompleted(TurnCompletedNotification {
             thread_id: "thread-1".to_string(),
             turn: AppServerTurn {
+                client_turn_id: None,
                 root_turn_id: None,
                 id: "turn-1".to_string(),
                 items_view: codex_app_server_protocol::TurnItemsView::Summary,
@@ -1238,6 +1277,7 @@ async fn in_progress_turn_completed_notification_keeps_remote_im_reply_correlati
         ServerNotification::TurnCompleted(TurnCompletedNotification {
             thread_id: "thread-1".to_string(),
             turn: AppServerTurn {
+                client_turn_id: None,
                 root_turn_id: None,
                 id: "turn-1".to_string(),
                 items_view: codex_app_server_protocol::TurnItemsView::Summary,
@@ -1281,6 +1321,7 @@ async fn active_goal_turn_completion_keeps_remote_im_task_correlation() {
         ServerNotification::TurnCompleted(TurnCompletedNotification {
             thread_id: "thread-1".to_string(),
             turn: AppServerTurn {
+                client_turn_id: None,
                 root_turn_id: None,
                 id: "turn-goal-1".to_string(),
                 items_view: codex_app_server_protocol::TurnItemsView::Summary,
@@ -1332,6 +1373,7 @@ async fn failed_turn_without_error_clears_remote_im_reply_correlation() {
         ServerNotification::TurnCompleted(TurnCompletedNotification {
             thread_id: "thread-1".to_string(),
             turn: AppServerTurn {
+                client_turn_id: None,
                 root_turn_id: None,
                 id: "turn-1".to_string(),
                 items_view: codex_app_server_protocol::TurnItemsView::Summary,
@@ -1357,6 +1399,7 @@ async fn live_app_server_turn_started_sets_feedback_turn_id() {
         ServerNotification::TurnStarted(TurnStartedNotification {
             thread_id: "thread-1".to_string(),
             turn: AppServerTurn {
+                client_turn_id: None,
                 root_turn_id: None,
                 id: "turn-1".to_string(),
                 items_view: codex_app_server_protocol::TurnItemsView::Full,
@@ -1990,6 +2033,7 @@ async fn live_app_server_failed_turn_does_not_duplicate_error_history() {
         ServerNotification::TurnStarted(TurnStartedNotification {
             thread_id: "thread-1".to_string(),
             turn: AppServerTurn {
+                client_turn_id: None,
                 root_turn_id: None,
                 id: "turn-1".to_string(),
                 items_view: codex_app_server_protocol::TurnItemsView::Full,
@@ -2026,6 +2070,7 @@ async fn live_app_server_failed_turn_does_not_duplicate_error_history() {
         ServerNotification::TurnCompleted(TurnCompletedNotification {
             thread_id: "thread-1".to_string(),
             turn: AppServerTurn {
+                client_turn_id: None,
                 root_turn_id: None,
                 id: "turn-1".to_string(),
                 items_view: codex_app_server_protocol::TurnItemsView::Full,
@@ -2211,6 +2256,7 @@ async fn live_app_server_stream_recovery_restores_previous_status_header() {
         ServerNotification::TurnStarted(TurnStartedNotification {
             thread_id: "thread-1".to_string(),
             turn: AppServerTurn {
+                client_turn_id: None,
                 root_turn_id: None,
                 id: "turn-1".to_string(),
                 items_view: codex_app_server_protocol::TurnItemsView::Full,
@@ -2319,6 +2365,7 @@ async fn live_app_server_server_overloaded_error_renders_error() {
                 thread_id: "thread-1".to_string(),
                 turn: AppServerTurn {
                     id: "turn-1".to_string(),
+                    client_turn_id: None,
                     root_turn_id: None,
                     items_view: codex_app_server_protocol::TurnItemsView::Full,
                     items: Vec::new(),
@@ -2370,6 +2417,7 @@ async fn live_app_server_cyber_policy_error_renders_dedicated_notice() {
         ServerNotification::TurnStarted(TurnStartedNotification {
             thread_id: "thread-1".to_string(),
             turn: AppServerTurn {
+                client_turn_id: None,
                 root_turn_id: None,
                 id: "turn-1".to_string(),
                 items_view: codex_app_server_protocol::TurnItemsView::Full,

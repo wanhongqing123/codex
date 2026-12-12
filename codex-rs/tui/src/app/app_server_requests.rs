@@ -1,10 +1,12 @@
-//! Tracks pending approvals and retains their originating connection until resolution.
+//! Tracks pending approvals and questions on their originating connections.
+//! A question or permission reply consumes only the matching thread and RPC ID.
 
 use std::collections::HashMap;
 use std::collections::VecDeque;
 
 use crate::app_command::AppCommand;
 use crate::app_server_approval_conversions::granted_permission_profile_from_request;
+use crate::history_cell;
 use codex_app_server_client::AppServerReplyHandle;
 use codex_app_server_client::AppServerRequestHandle;
 use codex_app_server_protocol::CommandExecutionApprovalDecision;
@@ -14,6 +16,8 @@ use codex_app_server_protocol::McpServerElicitationRequestResponse;
 use codex_app_server_protocol::PermissionsRequestApprovalResponse;
 use codex_app_server_protocol::RequestId as AppServerRequestId;
 use codex_app_server_protocol::ServerRequest;
+use codex_app_server_protocol::ToolRequestUserInputQuestion;
+use codex_protocol::request_permissions::PermissionGrantScope;
 use codex_protocol::request_permissions::RequestPermissionProfile as CoreRequestPermissionProfile;
 
 #[cfg(test)]
@@ -41,10 +45,10 @@ pub(crate) enum ResolvedAppServerRequest {
     },
     PermissionsApproval {
         thread_id: String,
-        id: String,
+        request_id: AppServerRequestId,
     },
     UserInput {
-        call_id: String,
+        request_id: AppServerRequestId,
     },
     McpElicitation {
         server_name: String,
@@ -76,8 +80,8 @@ impl BufferedServerRequest {
 pub(super) struct PendingAppServerRequests {
     exec: Box<ExecApprovalRegistry>,
     file_change_approvals: HashMap<(String, String), PendingServerRequest>,
-    permissions_approvals: HashMap<(String, String), PendingServerRequest>,
-    user_inputs: HashMap<(String, String), VecDeque<PendingUserInputRequest>>,
+    permissions_approvals: HashMap<(String, AppServerRequestId), PendingServerRequest>,
+    user_inputs: HashMap<(String, AppServerRequestId), PendingUserInputRequest>,
     mcp_requests: HashMap<McpRequestKey, PendingServerRequest>,
     pub(super) user_verification: super::user_verification_requests::UserVerificationRequests,
 }
@@ -152,8 +156,15 @@ impl PendingAppServerRequests {
     }
 
     pub(super) fn retain_threads(&mut self, mut keep: impl FnMut(&str) -> bool) {
-        // Pending command replies and their decision audit share the thread lifecycle. Retaining
-        // only pending replies would leak summaries and let stale FIFO entries evict live audits.
+        self.user_verification.retain_threads(&mut keep);
+        self.retain_replayable_requests(keep);
+    }
+
+    /// A verification belongs to its original connection. The server excludes it
+    /// from thread/resume replay, so it lives until resolved or its owner disconnects.
+    pub(super) fn retain_replayable_requests(&mut self, mut keep: impl FnMut(&str) -> bool) {
+        // Replayable command replies and their audit share the same lifecycle, including
+        // cleanup invoked directly while connection-bound user verification remains live.
         self.exec.pending.retain(|(thread, _), _| keep(thread));
         self.exec.summaries.retain(|(thread, _), _| keep(thread));
         self.exec.resolved.retain(|(thread, _), _| keep(thread));
@@ -163,8 +174,14 @@ impl PendingAppServerRequests {
         self.permissions_approvals
             .retain(|(thread, _), _| keep(thread));
         self.user_inputs.retain(|(thread, _), _| keep(thread));
-        self.mcp_requests.retain(|key, _| keep(&key.thread_id));
-        self.user_verification.retain_threads(keep);
+        self.mcp_requests.retain(|key, _| {
+            keep(&key.thread_id)
+                || self.user_verification.contains(
+                    &key.thread_id,
+                    &key.server_name,
+                    &key.request_id,
+                )
+        });
     }
 
     pub(super) fn cancel_thread_verification(&mut self, thread_id: &str) {
@@ -344,23 +361,23 @@ impl PendingAppServerRequests {
                 self.permissions_approvals.insert(
                     (
                         Self::canonical_thread_id(&params.thread_id),
-                        params.item_id.clone(),
+                        request_id.clone(),
                     ),
                     pending(request_id),
                 );
                 None
             }
             ServerRequest::ToolRequestUserInput { request_id, params } => {
-                self.user_inputs
-                    .entry((
+                self.user_inputs.insert(
+                    (
                         Self::canonical_thread_id(&params.thread_id),
-                        params.turn_id.clone(),
-                    ))
-                    .or_default()
-                    .push_back(PendingUserInputRequest {
-                        item_id: params.item_id.clone(),
+                        request_id.clone(),
+                    ),
+                    PendingUserInputRequest {
                         request: pending(request_id),
-                    });
+                        questions: params.questions.clone(),
+                    },
+                );
                 None
             }
             ServerRequest::McpServerElicitationRequest { request_id, params } => {
@@ -499,6 +516,7 @@ impl PendingAppServerRequests {
                 .map(|request| {
                     Ok::<PendingResolution, String>(PendingResolution {
                         request,
+                        history: None,
                         result: serde_json::to_value(CommandExecutionRequestApprovalResponse {
                             decision: decision.clone(),
                         })
@@ -516,6 +534,7 @@ impl PendingAppServerRequests {
                 .map(|request| {
                     Ok::<PendingResolution, String>(PendingResolution {
                         request,
+                        history: None,
                         result: serde_json::to_value(FileChangeRequestApprovalResponse {
                             decision: decision.clone(),
                         })
@@ -529,8 +548,20 @@ impl PendingAppServerRequests {
                 .permissions_approvals
                 .remove(&(thread_id.clone(), id.clone()))
                 .map(|request| {
+                    let message = if response.permissions.is_empty() {
+                        "You did not grant additional permissions"
+                    } else if response.strict_auto_review {
+                        "You granted additional permissions with strict auto review"
+                    } else if response.scope == PermissionGrantScope::Session {
+                        "You granted additional permissions for this session"
+                    } else {
+                        "You granted additional permissions"
+                    };
                     Ok::<PendingResolution, String>(PendingResolution {
                         request,
+                        history: Some(Box::new(history_cell::PlainHistoryCell::new(vec![
+                            message.into(),
+                        ]))),
                         result: serde_json::to_value(PermissionsRequestApprovalResponse {
                             permissions: granted_permission_profile_from_request(
                                 response.permissions.clone(),
@@ -545,10 +576,16 @@ impl PendingAppServerRequests {
                 })
                 .transpose()?,
             AppCommand::UserInputAnswer { id, response } => self
-                .pop_user_input_request_for_turn(&thread_id, id)
+                .user_inputs
+                .remove(&(thread_id.clone(), id.clone()))
                 .map(|pending| {
                     Ok::<PendingResolution, String>(PendingResolution {
                         request: pending.request,
+                        history: Some(Box::new(history_cell::RequestUserInputResultCell {
+                            questions: pending.questions,
+                            answers: response.answers.clone(),
+                            interrupted: false,
+                        })),
                         result: serde_json::to_value(response).map_err(|err| {
                             format!("failed to serialize request_user_input response: {err}")
                         })?,
@@ -571,6 +608,7 @@ impl PendingAppServerRequests {
                 .map(|request| {
                     Ok::<PendingResolution, String>(PendingResolution {
                         request,
+                        history: None,
                         result: serde_json::to_value(McpServerElicitationRequestResponse {
                             action: *decision,
                             content: content.clone(),
@@ -620,24 +658,22 @@ impl PendingAppServerRequests {
             });
         }
 
-        if let Some(key) = self.permissions_approvals.iter().find_map(|(key, value)| {
-            (key.0 == thread_id && &value.request_id == request_id).then(|| key.clone())
-        }) {
-            self.permissions_approvals.remove(&key);
+        let key = (thread_id.clone(), request_id.clone());
+        if self.permissions_approvals.remove(&key).is_some() {
             return Some(ResolvedThreadAppServerRequest {
-                thread_id: key.0.clone(),
+                thread_id: thread_id.clone(),
                 request: ResolvedAppServerRequest::PermissionsApproval {
-                    thread_id: key.0,
-                    id: key.1,
+                    thread_id,
+                    request_id: request_id.clone(),
                 },
             });
         }
 
-        if let Some(pending) = self.remove_user_input_request(&thread_id, request_id) {
+        if self.user_inputs.remove(&key).is_some() {
             return Some(ResolvedThreadAppServerRequest {
                 thread_id,
                 request: ResolvedAppServerRequest::UserInput {
-                    call_id: pending.item_id,
+                    request_id: request_id.clone(),
                 },
             });
         }
@@ -684,25 +720,19 @@ impl PendingAppServerRequests {
                     params.item_id.clone(),
                 ))
                 .filter(|pending| &pending.request_id == request_id),
-            ServerRequest::PermissionsRequestApproval { request_id, params } => self
-                .permissions_approvals
-                .get(&(
+            ServerRequest::PermissionsRequestApproval { request_id, params } => {
+                self.permissions_approvals.get(&(
                     Self::canonical_thread_id(&params.thread_id),
-                    params.item_id.clone(),
+                    request_id.clone(),
                 ))
-                .filter(|pending| &pending.request_id == request_id),
+            }
             ServerRequest::ToolRequestUserInput { request_id, params } => self
                 .user_inputs
                 .get(&(
                     Self::canonical_thread_id(&params.thread_id),
-                    params.turn_id.clone(),
+                    request_id.clone(),
                 ))
-                .and_then(|queue| {
-                    queue
-                        .iter()
-                        .find(|pending| &pending.request.request_id == request_id)
-                        .map(|pending| &pending.request)
-                }),
+                .map(|pending| &pending.request),
             ServerRequest::McpServerElicitationRequest { request_id, params } => {
                 self.mcp_requests.get(&McpRequestKey {
                     thread_id: Self::canonical_thread_id(&params.thread_id),
@@ -725,46 +755,11 @@ impl PendingAppServerRequests {
         let reply = self.pending_request(&request)?.reply.clone()?;
         Some(BufferedServerRequest { request, reply })
     }
-
-    fn pop_user_input_request_for_turn(
-        &mut self,
-        thread_id: &str,
-        turn_id: &str,
-    ) -> Option<PendingUserInputRequest> {
-        let key = (thread_id.to_string(), turn_id.to_string());
-        let pending = self.user_inputs.get_mut(&key).and_then(VecDeque::pop_front);
-        if self.user_inputs.get(&key).is_some_and(VecDeque::is_empty) {
-            self.user_inputs.remove(&key);
-        }
-        pending
-    }
-
-    fn remove_user_input_request(
-        &mut self,
-        thread_id: &str,
-        request_id: &AppServerRequestId,
-    ) -> Option<PendingUserInputRequest> {
-        let (key, index) = self.user_inputs.iter().find_map(|(key, queue)| {
-            if key.0 != thread_id {
-                return None;
-            }
-            queue
-                .iter()
-                .position(|pending| &pending.request.request_id == request_id)
-                .map(|index| (key.clone(), index))
-        })?;
-        let queue = self.user_inputs.get_mut(&key)?;
-        let removed = queue.remove(index);
-        if queue.is_empty() {
-            self.user_inputs.remove(&key);
-        }
-        removed
-    }
 }
 
 #[derive(Debug)]
 struct PendingUserInputRequest {
-    item_id: String,
+    questions: Vec<ToolRequestUserInputQuestion>,
     request: PendingServerRequest,
 }
 
@@ -777,6 +772,8 @@ pub(in crate::app) struct PendingServerRequest {
 pub(in crate::app) struct PendingResolution {
     pub(in crate::app) request: PendingServerRequest,
     pub(in crate::app) result: serde_json::Value,
+    /// Only publish the decision after the original connection accepts the reply.
+    pub(in crate::app) history: Option<Box<dyn history_cell::HistoryCell>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -821,7 +818,6 @@ mod tests {
     use pretty_assertions::assert_eq;
     use serde_json::json;
     use std::collections::BTreeMap;
-    use std::collections::HashMap;
     use std::path::PathBuf;
 
     #[test]
@@ -923,6 +919,48 @@ mod tests {
         assert!(pending.exec.summaries.is_empty());
         assert!(pending.exec.resolved.is_empty());
         assert!(pending.exec.resolved_order.is_empty());
+    }
+
+    #[test]
+    fn replayable_cleanup_drops_exec_audit_without_reusing_stale_fifo_entries() {
+        let mut pending = PendingAppServerRequests::default();
+        pending.restore_exec_approval(
+            "discarded",
+            "waiting".into(),
+            AppServerRequestId::Integer(1),
+        );
+        pending.note_exec_approval_resolved(
+            "discarded",
+            "decided",
+            CommandExecutionApprovalDecision::Accept,
+            ExecApprovalResolutionSource::LocalTui,
+        );
+        pending.restore_exec_approval("retained", "waiting".into(), AppServerRequestId::Integer(2));
+        // This path deliberately leaves connection-bound verification alone. Command audit
+        // must still follow its pending requests even when retain_threads is not called.
+        pending.retain_replayable_requests(|thread| thread == "retained");
+        assert_eq!(
+            pending.exec_approval_ids_for_thread("retained"),
+            ["waiting"]
+        );
+        assert!(pending.exec_approval_ids_for_thread("discarded").is_empty());
+        assert_eq!(pending.exec.summaries.len(), 1);
+        assert!(pending.exec.resolved.is_empty());
+        assert!(pending.exec.resolved_order.is_empty());
+        pending.note_exec_approval_resolved(
+            "discarded",
+            "decided",
+            CommandExecutionApprovalDecision::Decline,
+            ExecApprovalResolutionSource::RemoteDecision,
+        );
+        assert_eq!(pending.exec.resolved_order.len(), 1);
+        assert_eq!(
+            pending
+                .resolved_exec_approval("discarded", "decided")
+                .unwrap()
+                .source,
+            ExecApprovalResolutionSource::RemoteDecision
+        );
     }
 
     #[test]
@@ -1149,7 +1187,7 @@ mod tests {
             (
                 "item/permissions/requestApproval",
                 Op::RequestPermissionsResponse {
-                    id: "shared-id".to_string(),
+                    id: AppServerRequestId::Integer(1),
                     response: codex_protocol::request_permissions::RequestPermissionsResponse {
                         permissions: RequestPermissionProfile::default(),
                         scope: codex_protocol::request_permissions::PermissionGrantScope::Turn,
@@ -1173,7 +1211,7 @@ mod tests {
                 };
                 let request: ServerRequest = serde_json::from_value(json!({
                     "method": method,
-                    "id": index + 1,
+                    "id": 1,
                     "params": {
                         "threadId": wire_thread_id,
                         "turnId": "turn-1",
@@ -1187,21 +1225,22 @@ mod tests {
                 assert_eq!(pending.note_server_request(&request), None);
                 assert!(pending.contains_server_request(&request));
             }
-            assert_eq!(
-                pending.resolve_notification(&thread_ids[1], &AppServerRequestId::Integer(1)),
-                None
+            assert!(
+                pending
+                    .take_resolution("unrelated-thread", &op)
+                    .unwrap()
+                    .is_none()
             );
-
-            for (thread_id, request_id) in thread_ids.iter().zip(1..=2) {
-                let resolution = pending
-                    .take_resolution(thread_id, &op)
-                    .expect("approval resolution should serialize")
-                    .expect("approval should remain pending on its own thread");
-                assert_eq!(
-                    resolution.request_id,
-                    AppServerRequestId::Integer(request_id)
-                );
-            }
+            let [remote, local] = thread_ids;
+            let id = AppServerRequestId::Integer(1);
+            let resolved = pending.resolve_notification(&remote, &id).unwrap();
+            assert_eq!(resolved.thread_id, remote);
+            assert_eq!(pending.take_resolution(&remote, &op).unwrap(), None);
+            let resolution = pending
+                .take_resolution(&local, &op)
+                .unwrap()
+                .expect("the other thread's approval should still be pending");
+            assert_eq!(resolution.request_id, id);
         }
     }
 
@@ -1254,6 +1293,163 @@ mod tests {
     }
 
     #[test]
+    fn question_and_permission_rpc_id_variants_never_alias() {
+        // Same turn/item and the same printed ID are insufficient to select a live prompt.
+        // Exercise both response and withdrawal paths against the original typed RPC IDs.
+        for method in [
+            "item/tool/requestUserInput",
+            "item/permissions/requestApproval",
+        ] {
+            let mut pending = PendingAppServerRequests::default();
+            let ids = [
+                AppServerRequestId::Integer(7),
+                AppServerRequestId::String("7".to_string()),
+                AppServerRequestId::Integer(8),
+            ];
+            for thread in ["thread-1", "thread-2"] {
+                for id in &ids {
+                    let request: ServerRequest = serde_json::from_value(json!({
+                        "method": method,
+                        "id": id,
+                        "params": {
+                            "threadId": thread,
+                            "turnId": "shared-turn",
+                            "itemId": "shared-item",
+                            "startedAtMs": 0,
+                            "cwd": if cfg!(windows) { r"C:\tmp" } else { "/tmp" },
+                            "permissions": {},
+                            "questions": [],
+                            "isBlocking": true
+                        }
+                    }))
+                    .expect("valid prompt RPC");
+                    assert_eq!(pending.note_server_request(&request), None);
+                }
+            }
+            let answer = |id| {
+                if method == "item/tool/requestUserInput" {
+                    Op::UserInputAnswer {
+                        id,
+                        response: ToolRequestUserInputResponse {
+                            answers: Default::default(),
+                        },
+                    }
+                } else {
+                    Op::RequestPermissionsResponse {
+                        id,
+                        response: codex_protocol::request_permissions::RequestPermissionsResponse {
+                            permissions: RequestPermissionProfile::default(),
+                            scope: codex_protocol::request_permissions::PermissionGrantScope::Turn,
+                            strict_auto_review: false,
+                        },
+                    }
+                }
+            };
+            let string_answer = answer(ids[1].clone());
+            assert!(
+                pending
+                    .take_resolution("unrelated", &string_answer)
+                    .unwrap()
+                    .is_none()
+            );
+            let resolution = pending
+                .take_resolution("thread-1", &string_answer)
+                .unwrap()
+                .expect("string RPC remains distinct from integer RPC");
+            assert_eq!(resolution.request_id, ids[1]);
+            assert!(
+                pending
+                    .take_resolution("thread-1", &string_answer)
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(pending.resolve_notification("thread-1", &ids[2]).is_some());
+            assert!(
+                pending
+                    .take_resolution("thread-1", answer(ids[2].clone()))
+                    .unwrap()
+                    .is_none()
+            );
+            for thread in ["thread-1", "thread-2"] {
+                let resolution = pending
+                    .take_resolution(thread, answer(ids[0].clone()))
+                    .unwrap()
+                    .expect("integer RPC on each thread remains live");
+                assert_eq!(resolution.request_id, ids[0]);
+            }
+            assert!(
+                pending
+                    .take_resolution("thread-2", &string_answer)
+                    .unwrap()
+                    .is_some()
+            );
+        }
+    }
+
+    #[test]
+    fn same_turn_questions_can_reply_out_of_order_with_their_own_history() {
+        let mut pending = PendingAppServerRequests::default();
+        for id in [8, 9] {
+            let request: ServerRequest = serde_json::from_value(json!({
+                "method": "item/tool/requestUserInput",
+                "id": id,
+                "params": {
+                    "threadId": "thread-1",
+                    "turnId": "shared-turn",
+                    "itemId": "shared-item",
+                    "questions": [{
+                        "id": format!("question-{id}"),
+                        "header": "Choice",
+                        "question": format!("Prompt {id}?"),
+                        "isOther": false,
+                        "isSecret": false,
+                        "options": null
+                    }],
+                    "isBlocking": true
+                }
+            }))
+            .expect("valid question RPC");
+            assert_eq!(pending.note_server_request(&request), None);
+        }
+        for id in [9, 8] {
+            let response = ToolRequestUserInputResponse {
+                answers: std::iter::once((
+                    format!("question-{id}"),
+                    ToolRequestUserInputAnswer {
+                        answers: vec![format!("Answer {id}")],
+                    },
+                ))
+                .collect(),
+            };
+            let resolution = pending
+                .take_resolution_record(
+                    "thread-1",
+                    Op::UserInputAnswer {
+                        id: AppServerRequestId::Integer(id),
+                        response: response.clone(),
+                    },
+                )
+                .unwrap()
+                .expect("out-of-order answer selects its RPC, not a turn FIFO");
+            assert_eq!(
+                resolution.request.request_id,
+                AppServerRequestId::Integer(id)
+            );
+            assert_eq!(resolution.result, serde_json::to_value(response).unwrap());
+            let history = resolution
+                .history
+                .expect("answered question produces result history");
+            let lines = history
+                .display_lines(120)
+                .iter()
+                .map(ToString::to_string)
+                .collect::<String>();
+            assert!(lines.contains(&format!("Prompt {id}?")), "{lines}");
+            assert!(lines.contains(&format!("Answer {id}")), "{lines}");
+        }
+    }
+
+    #[test]
     fn resolves_permissions_and_user_input_through_app_server_request_id() {
         let mut pending = PendingAppServerRequests::default();
         let read_path = if cfg!(windows) {
@@ -1270,24 +1466,29 @@ mod tests {
             AbsolutePathBuf::try_from(PathBuf::from(path)).expect("path must be absolute")
         };
 
-        assert_eq!(
-            pending.note_server_request(&ServerRequest::PermissionsRequestApproval {
-                request_id: AppServerRequestId::Integer(7),
-                params: PermissionsRequestApprovalParams {
-                    thread_id: "thread-1".to_string(),
-                    turn_id: "turn-1".to_string(),
-                    item_id: "perm-1".to_string(),
-                    environment_id: None,
-                    started_at_ms: 0,
-                    cwd: absolute_path(if cfg!(windows) { r"C:\tmp" } else { "/tmp" }).into(),
-                    reason: None,
-                    permissions: serde_json::from_value(json!({
-                        "network": { "enabled": null }
-                    }))
-                    .expect("valid permissions"),
-                },
-            }),
-            None
+        let permission = |id| ServerRequest::PermissionsRequestApproval {
+            request_id: AppServerRequestId::Integer(id),
+            params: PermissionsRequestApprovalParams {
+                thread_id: "thread-1".to_string(),
+                turn_id: "turn-1".to_string(),
+                item_id: "perm-1".to_string(),
+                environment_id: None,
+                started_at_ms: 0,
+                cwd: absolute_path(if cfg!(windows) { r"C:\tmp" } else { "/tmp" }).into(),
+                reason: None,
+                permissions: serde_json::from_value(json!({
+                    "network": { "enabled": null }
+                }))
+                .expect("valid permissions"),
+            },
+        };
+        // A later request can reuse the same item ID while the first is still visible.
+        assert_eq!(pending.note_server_request(&permission(/*id*/ 7)), None);
+        assert_eq!(pending.note_server_request(&permission(/*id*/ 9)), None);
+        assert!(
+            pending
+                .resolve_notification("thread-1", &AppServerRequestId::Integer(9))
+                .is_some()
         );
         assert_eq!(
             pending.note_server_request(&ServerRequest::ToolRequestUserInput {
@@ -1308,7 +1509,7 @@ mod tests {
             .take_resolution(
                 "thread-1",
                 &Op::RequestPermissionsResponse {
-                    id: "perm-1".to_string(),
+                    id: AppServerRequestId::Integer(7),
                     response: codex_protocol::request_permissions::RequestPermissionsResponse {
                         permissions: RequestPermissionProfile {
                             network: Some(NetworkPermissions {
@@ -1364,7 +1565,7 @@ mod tests {
             .take_resolution(
                 "thread-1",
                 &Op::UserInputAnswer {
-                    id: "turn-2".to_string(),
+                    id: AppServerRequestId::Integer(8),
                     response: ToolRequestUserInputResponse {
                         answers: std::iter::once((
                             "question".to_string(),
@@ -1582,7 +1783,7 @@ mod tests {
     }
 
     #[test]
-    fn resolve_notification_returns_resolved_user_input_item_id() {
+    fn resolve_notification_returns_resolved_user_input_request_id() {
         let mut pending = PendingAppServerRequests::default();
         pending.note_server_request(&ServerRequest::ToolRequestUserInput {
             request_id: AppServerRequestId::Integer(8),
@@ -1601,55 +1802,10 @@ mod tests {
             Some(ResolvedThreadAppServerRequest {
                 thread_id: "thread-1".to_string(),
                 request: ResolvedAppServerRequest::UserInput {
-                    call_id: "tool-1".to_string(),
+                    request_id: AppServerRequestId::Integer(8),
                 },
             })
         );
-    }
-
-    #[test]
-    fn same_turn_user_input_answers_resolve_app_server_requests_fifo() {
-        let mut pending = PendingAppServerRequests::default();
-        for (request_id, item_id) in [(8, "tool-1"), (9, "tool-2")] {
-            pending.note_server_request(&ServerRequest::ToolRequestUserInput {
-                request_id: AppServerRequestId::Integer(request_id),
-                params: ToolRequestUserInputParams {
-                    thread_id: "thread-1".to_string(),
-                    turn_id: "turn-1".to_string(),
-                    item_id: item_id.to_string(),
-                    questions: Vec::new(),
-                    is_blocking: true,
-                    auto_resolution_ms: None,
-                },
-            });
-        }
-
-        let response = ToolRequestUserInputResponse {
-            answers: HashMap::new(),
-        };
-        let first_response = pending
-            .take_resolution(
-                "thread-1",
-                &Op::UserInputAnswer {
-                    id: "turn-1".to_string(),
-                    response: response.clone(),
-                },
-            )
-            .expect("user input response should serialize")
-            .expect("first user input request should be pending");
-        let second_response = pending
-            .take_resolution(
-                "thread-1",
-                &Op::UserInputAnswer {
-                    id: "turn-1".to_string(),
-                    response,
-                },
-            )
-            .expect("user input response should serialize")
-            .expect("second user input request should be pending");
-
-        assert_eq!(first_response.request_id, AppServerRequestId::Integer(8));
-        assert_eq!(second_response.request_id, AppServerRequestId::Integer(9));
     }
 }
 

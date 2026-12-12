@@ -148,7 +148,8 @@ async fn config_toggle_save_uses_host_config_and_applies_live_while_offline() ->
         session_config,
         /*initial_user_message*/ None,
     );
-    app.chat_widget = Box::new(ChatWidget::new_with_app_event(init));
+    // The selected ThreadView owns the fixture widget on the heap.
+    app.chat_widget = ChatWidget::new_with_app_event(init);
     app.local_settings.tui.auto_recap = true;
     app.chat_widget.local_settings.tui.auto_recap = true;
     // Resolving execution settings would fail, but local preferences remain editable.
