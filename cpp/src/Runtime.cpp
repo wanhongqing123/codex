@@ -79,19 +79,23 @@ bool Runtime::supportsModelConfiguration() const {
   return supports(128) && state_->api.createRouted && !state_->routes.empty();
 }
 bool Runtime::dispatchJson(std::string_view command, DispatchKind kind) {
+  return submitJson(command, kind) == 0;
+}
+std::int32_t Runtime::submitJson(std::string_view command, DispatchKind kind) {
   const auto &s = state_;
-  if (s->closing || !s->handle || command.size() > 65536)
-    return false;
+  const auto limit = kind == DispatchKind::ToolResult ? 512 * 1024 : 65536;
+  if (s->closing || !s->handle || command.size() > std::size_t(limit))
+    return 1;
   {
     std::lock_guard<std::mutex> lock(s->mutex);
     // Stop must remain available when transcript delivery is overloaded.
     // The original backend still validates command and thread ownership.
     if (s->overflow && kind != DispatchKind::Interrupt)
-      return false;
+      return 1;
   }
   return s->api.dispatch(s->handle,
                          reinterpret_cast<const std::uint8_t *>(command.data()),
-                         command.size()) == 0;
+                         command.size());
 }
 
 Runtime::Events Runtime::takeEvents() {

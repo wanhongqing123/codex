@@ -19,7 +19,8 @@ extern "C" {
 uint32_t maichat_codex_abi_version(void);
 /* Optional ABI3 feature query: bit0 text send, bit1 interrupt, bit2 history,
  * bit3 live approvals, bit4 live questions, bit5 explicit tool fields,
- * bit6 current-turn display snapshot, bit7 routed model configuration.
+ * bit6 current-turn display snapshot, bit7 routed model configuration,
+ * bit8 live host dynamic tools.
  * Unknown bits must be ignored.
  * Missing export on an older library means only bits0/1 are available. */
 uint64_t maichat_codex_capabilities(void);
@@ -45,6 +46,10 @@ typedef int32_t (*maichat_codex_routed_credential_callback)(uint64_t account_gen
  * helper_executable, model:{id,base_url,wire_api:"responses",reasoning_effort?,
  * context_window?,reasoning_efforts?:string[],supports_images?:bool}. The host owns the
  * model route. Storage retains backend history/MCP configuration, not Codex login.
+ * Optional host_tools:[{name,description,input_schema,requires_approval}] uses
+ * original dynamic-tool execution. At most64 unique tools, object schemas.
+ * Only the host's approved directory belongs here. Native publishes approval
+ * before host_tool_request for protected calls; history is never an executor.
  * Credentials are mandatory host callbacks; no auth.json/keyring/env fallback.
  * SQLite/log roots are forced to the host storage directory, not an inherited
  * CODEX_SQLITE_HOME. Resolved account-root mismatches fail before any DB opens.
@@ -94,7 +99,12 @@ int32_t maichat_codex_engine_create_routed(const uint8_t* json, size_t length,
  * Explicit tool_field reads use original stored item/turn IDs. Fields are input,
  * working_directory, output, error. Cursor continuations bind the original
  * thread/turn/item/field/revision; changed items require a fresh read.
- * Inputs are copied and bounded to64KiB; queue capacity64. Retry only busy or
+ * complete_host_tool(request_id,thread_id,tool_id,output,success) consumes one
+ * original live waiter. tool_id is a native one-use nonce, never a model call
+ * ID. host_tool_closed revokes its execution/cancellation binding. Stop and
+ * account shutdown withdraw pending approvals and calls. Host results use at
+ * most512KiB per envelope; other commands/create stay bounded to64KiB.
+ * Inputs are copied; queue capacity64. Retry only busy or
  * invalid calls known not queued. Status0 is not model/turn completion.
  * Original backend events carry their real thread/message/item identities.
  */

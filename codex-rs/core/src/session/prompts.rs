@@ -59,6 +59,25 @@ impl Prompts {
 }
 
 impl CodexThread {
+    /// Claim the original dynamic-tool waiter once, for this exact active turn.
+    /// The sender closes when Core cancels the invocation. Moving this waiter
+    /// cannot grant a callback to a later turn that reuses the model call ID.
+    pub async fn claim_dynamic_tool_reply(
+        &self,
+        turn_id: &str,
+        call_id: &str,
+    ) -> Option<DynamicToolReply> {
+        let active = self.session.active_turn.lock().await;
+        let turn = active.as_ref()?;
+        if turn.turn_id.as_deref() != Some(turn_id) {
+            return None;
+        }
+        turn.turn_state
+            .lock()
+            .await
+            .remove_pending_dynamic_tool(call_id)
+    }
+
     /// Bind once, while the original permission request is still pending.
     pub async fn permissions_reply(
         self: &Arc<Self>,
@@ -79,6 +98,39 @@ impl CodexThread {
         let active = self.session.active_turn.lock().await;
         let closed = active.as_ref()?.prompts.questions.bind(id)?;
         Some(ReplyTo::new(self, id, closed, Answer::Question))
+    }
+}
+
+/// A claimed dynamic-tool waiter. Its cancellation is the original invocation's
+/// token, not a display/host timer. Drop releases the original receiver once.
+pub struct DynamicToolReply {
+    sender: oneshot::Sender<codex_protocol::dynamic_tools::DynamicToolCallResult>,
+    cancellation: CancellationToken,
+}
+impl DynamicToolReply {
+    pub(crate) fn new(
+        sender: oneshot::Sender<codex_protocol::dynamic_tools::DynamicToolCallResult>,
+        cancellation: CancellationToken,
+    ) -> Self {
+        Self {
+            sender,
+            cancellation,
+        }
+    }
+    pub fn is_closed(&self) -> bool {
+        self.cancellation.is_cancelled() || self.sender.is_closed()
+    }
+    pub fn closed(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
+        self.cancellation.clone().cancelled_owned()
+    }
+    pub fn send(
+        self,
+        result: codex_protocol::dynamic_tools::DynamicToolCallResult,
+    ) -> Result<(), codex_protocol::dynamic_tools::DynamicToolCallResult> {
+        if self.cancellation.is_cancelled() {
+            return Err(result);
+        }
+        self.sender.send(result)
     }
 }
 
@@ -208,5 +260,65 @@ impl Session {
         interrupt.await;
         // Let the task observe cancellation before dropping its reply sender.
         drop(request);
+    }
+}
+
+#[cfg(test)]
+mod dynamic_host_reply_tests {
+    use super::DynamicToolReply;
+    use codex_protocol::dynamic_tools::DynamicToolCallResult;
+    use tokio::sync::oneshot;
+    use tokio_util::sync::CancellationToken;
+
+    #[tokio::test]
+    async fn original_cancellation_withdraws_claimed_dynamic_reply() {
+        let (sender, receiver) = oneshot::channel();
+        let cancellation = CancellationToken::new();
+        let reply = DynamicToolReply::new(sender, cancellation.clone());
+        let closed = reply.closed();
+        assert!(!reply.is_closed());
+        cancellation.cancel();
+        tokio::time::timeout(std::time::Duration::from_millis(100), closed)
+            .await
+            .unwrap();
+        assert!(reply.is_closed());
+        assert!(
+            reply
+                .send(DynamicToolCallResult::Error {
+                    error_message: "late".into()
+                })
+                .is_err()
+        );
+        assert!(receiver.await.is_err());
+    }
+
+    #[tokio::test]
+    async fn dynamic_reply_keeps_the_original_result_and_waiter() {
+        let (sender, receiver) = oneshot::channel();
+        let reply = DynamicToolReply::new(sender, CancellationToken::new());
+        reply
+            .send(DynamicToolCallResult::Error {
+                error_message: "owned-result".into(),
+            })
+            .unwrap();
+        let DynamicToolCallResult::Error { error_message } = receiver.await.unwrap() else {
+            panic!("wrong result")
+        };
+        assert_eq!(error_message, "owned-result");
+    }
+
+    #[test]
+    fn dropped_original_receiver_cannot_authorize_a_host_tool() {
+        let (sender, receiver) = oneshot::channel();
+        let reply = DynamicToolReply::new(sender, CancellationToken::new());
+        drop(receiver);
+        assert!(reply.is_closed());
+        assert!(
+            reply
+                .send(DynamicToolCallResult::Error {
+                    error_message: "late".into()
+                })
+                .is_err()
+        );
     }
 }

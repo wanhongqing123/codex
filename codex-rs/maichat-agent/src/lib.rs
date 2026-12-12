@@ -9,6 +9,7 @@ mod approvals;
 pub mod credentials;
 pub mod history;
 pub mod host_model;
+mod host_tools;
 mod live;
 pub mod native;
 mod native_credentials;
@@ -147,7 +148,7 @@ impl MaichatEngine {
         config: codex_core::config::Config,
         id: ThreadId,
     ) -> anyhow::Result<MaichatAgent> {
-        self.resume_root(config, id, None).await
+        self.resume_root(config, id, None, Vec::new()).await
     }
 
     /// Same original paginated replay with the selected host's live credentials.
@@ -160,7 +161,19 @@ impl MaichatEngine {
     ) -> anyhow::Result<MaichatAgent> {
         self.validate_configuration(&config)?;
         let auth = credentials::manager(&config, provider);
-        self.resume_root(config, id, Some(auth)).await
+        self.resume_root(config, id, Some(auth), Vec::new()).await
+    }
+
+    pub async fn resume_with_host_tools(
+        &self,
+        config: codex_core::config::Config,
+        id: ThreadId,
+        provider: Arc<dyn credentials::MaichatCredentials>,
+        tools: Vec<codex_protocol::dynamic_tools::DynamicToolSpec>,
+    ) -> anyhow::Result<MaichatAgent> {
+        self.validate_configuration(&config)?;
+        let auth = credentials::manager(&config, provider);
+        self.resume_root(config, id, Some(auth), tools).await
     }
 
     async fn resume_root(
@@ -168,6 +181,7 @@ impl MaichatEngine {
         mut config: codex_core::config::Config,
         id: ThreadId,
         auth: Option<Arc<codex_login::AuthManager>>,
+        tools: Vec<codex_protocol::dynamic_tools::DynamicToolSpec>,
     ) -> anyhow::Result<MaichatAgent> {
         self.validate_configuration(&config)?;
         use codex_thread_store::{LoadThreadHistoryParams, ReadThreadParams};
@@ -200,6 +214,7 @@ impl MaichatEngine {
             .await?;
         let mut options = StartThreadOptions::new(config);
         options.root_auth_manager = auth;
+        options.dynamic_tools = tools;
         options.initial_history =
             codex_history::InitialHistory::Resumed(codex_history::ResumedHistory {
                 conversation_id: id,
@@ -294,6 +309,21 @@ impl MaichatAgent {
 }
 
 impl MaichatAgentCommands {
+    pub(crate) async fn claim_dynamic_tool_reply(
+        &self,
+        turn_id: &str,
+        call_id: &str,
+    ) -> Option<codex_core::DynamicToolReply> {
+        self.thread.claim_dynamic_tool_reply(turn_id, call_id).await
+    }
+
+    pub async fn replace_dynamic_tools(
+        &self,
+        tools: Vec<codex_protocol::dynamic_tools::DynamicToolSpec>,
+    ) -> CodexResult<()> {
+        self.thread.replace_dynamic_tools(tools).await
+    }
+
     pub fn thread_id(&self) -> ThreadId {
         self.thread_id
     }

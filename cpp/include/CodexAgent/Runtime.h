@@ -33,7 +33,7 @@ class Runtime final {
 public:
   using CredentialRoutes = std::map<std::string, std::shared_ptr<Credentials>>;
   using Wake = std::function<void()>;
-  enum class DispatchKind { Command, Interrupt };
+  enum class DispatchKind { Command, Interrupt, ToolResult };
   struct Events {
     std::vector<std::string> json;
     // A dropped delta invalidates the entire pending batch. Reattach using
@@ -53,6 +53,11 @@ public:
   bool supportsModelConfiguration() const;
   bool dispatchJson(std::string_view command,
                     DispatchKind kind = DispatchKind::Command);
+  // Native status: 0 accepted, 1 invalid/closed, 2 busy, 3 failure. Retry only
+  // busy with the same result envelope; never execute a host tool a second
+  // time.
+  std::int32_t submitJson(std::string_view command,
+                          DispatchKind kind = DispatchKind::Command);
   Events takeEvents();
   // Detach delivery and cancel acquisition immediately. Poll from the host's
   // existing scheduler; never block a UI thread or destroy inside a callback.

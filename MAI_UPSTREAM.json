@@ -11,7 +11,8 @@
     "Cargo directory-source replacements under codex-rs/rust-vendor and offline mode",
     "Independent Agent module layout, byte-preserving checkout attributes, module docs and non-self-referential exporter manifest",
     "Normalize the derived lockfile trailing whitespace without changing package entries",
-    "Portable C++17 host runtime, credential callback ownership and bounded event queue in cpp/; platform loading/scheduling stay outside the module"
+    "Portable C++17 host runtime, credential callback ownership and bounded event queue in cpp/; platform loading/scheduling stay outside the module",
+    "Opt-in host dynamic tools bound to original Core waiters/cancellation with one-use identities, live approvals, host-only grant markers and bounded result submission; publish tool rows before controls"
   ],
   "removedLockPackages": 309,
   "removedUnusedPatches": [
@@ -9920,8 +9921,8 @@
       "sha256": "b68aa61db340b7efed91ab7a93bb72cff1d93ae981f50a01d8c420b09134ec23"
     },
     "codex-rs/core/src/lib.rs": {
-      "bytes": 12204,
-      "sha256": "ea9028e24892eef96fc9e6c1d557ed524763b8607bb9c2191659bfded8be18f5"
+      "bytes": 12248,
+      "sha256": "f7cbd4bf58a672ba0ccfdf4b3fe11632d16805b8db90ea0ab38c35630f502ee4"
     },
     "codex-rs/core/src/mcp.rs": {
       "bytes": 28373,
@@ -10404,8 +10405,8 @@
       "sha256": "16637b7df094896d8f9e9fe556a40e57a76082fa3e07b7638267070410d8db73"
     },
     "codex-rs/core/src/session/prompts.rs": {
-      "bytes": 7459,
-      "sha256": "03f6454029065366b564b502fd486acd8a7d62da97b98adb9a3e72cd21f6b90a"
+      "bytes": 11304,
+      "sha256": "7cc3500a98599b8d409dc5a5403bce52a66dee60a686f2394c4e994f927087f8"
     },
     "codex-rs/core/src/session/realtime_handoff.rs": {
       "bytes": 22998,
@@ -10640,8 +10641,8 @@
       "sha256": "65e25d5a3b838fadceb3e64b8261a90fc06ca4236fa1f717729d95bfdd6ddb0b"
     },
     "codex-rs/core/src/state/turn.rs": {
-      "bytes": 14375,
-      "sha256": "6760c6badc2dc3c17ec229324fb45292106a243c29635ea097885bd89ff81fd1"
+      "bytes": 14428,
+      "sha256": "62d4d1f89dfad443c9436ccab0627c73842e58e7de87b718d9ad55ab39c1b5ff"
     },
     "codex-rs/core/src/state/turn_token_usage.rs": {
       "bytes": 1853,
@@ -10884,8 +10885,8 @@
       "sha256": "f4009541872c42153a36443a2365912c75744b4a9cca336916f86bc65493084d"
     },
     "codex-rs/core/src/tools/handlers/dynamic.rs": {
-      "bytes": 12956,
-      "sha256": "0174c3046d7a5ef2ff3fd4674282e4289fc69bc5068e63e7f0c546cd1fe5f357"
+      "bytes": 13063,
+      "sha256": "fc2e247a6b986c159aa026e647c7cedc27b439ce10916b4aa70a546465d56570"
     },
     "codex-rs/core/src/tools/handlers/dynamic_tests.rs": {
       "bytes": 4461,
@@ -18316,8 +18317,8 @@
       "sha256": "315161f6d3ff2c70854c8fbe82fbdc8d2bde67c3f9231cc7a236130d6fe9e4ad"
     },
     "codex-rs/maichat-agent/include/maichat_codex_agent.h": {
-      "bytes": 6994,
-      "sha256": "84b84cfd01585ff203d6a9d8c846655a6ab660336f28e0e363684a5bb2f43da2"
+      "bytes": 7706,
+      "sha256": "77ce3744c8c3c1e0038646b95861081fb86ee5356f23740245b4bdb2dd47d3d2"
     },
     "codex-rs/maichat-agent/src/approvals.rs": {
       "bytes": 9818,
@@ -18340,16 +18341,16 @@
       "sha256": "bc3348f705d87d61486bb9b4e3358691c2325bf5aff3658183d7676ec2313f50"
     },
     "codex-rs/maichat-agent/src/lib.rs": {
-      "bytes": 18416,
-      "sha256": "7ab12eb721f017a9aa4b22b0a45e2a4ea813a3d1c3c7fc36a7a1b9d29847953c"
+      "bytes": 19476,
+      "sha256": "a2c809c3c6ad0952fb5ebed314b494b198ea3ea5f5c054f2321ea329e76da496"
     },
     "codex-rs/maichat-agent/src/live.rs": {
       "bytes": 10243,
       "sha256": "ef4718a0f880ca21ec1db10f853e2b83e23ca58429889a2d9a67c492e19ba7dd"
     },
     "codex-rs/maichat-agent/src/native.rs": {
-      "bytes": 50614,
-      "sha256": "e0a71ad18988192d38d553f4096eb6391f49f474f14458324e2f7f10cd11fd74"
+      "bytes": 56790,
+      "sha256": "af519023f498c7617241140cd04d0b5ef986e0f543bcd3198c0aab0f03d809e5"
     },
     "codex-rs/maichat-agent/src/native_credentials.rs": {
       "bytes": 4941,
@@ -25712,40 +25713,44 @@
       "sha256": "fd336afb41bf375dbc7093bd3b76579e17f249eec9f25cc38ff8525cb4aaa81b"
     },
     "AGENTS.md": {
-      "bytes": 1887,
-      "sha256": "9054568752e4873f03cb4a7ba1b570703de4b53ddf76445117f3d9e0119b2955"
+      "bytes": 2119,
+      "sha256": "58d3f17986b2a364f84c5940830ba438b72577c653e4e47aa32a409f3240ee5a"
     },
     "CLAUDE.md": {
-      "bytes": 1887,
-      "sha256": "9054568752e4873f03cb4a7ba1b570703de4b53ddf76445117f3d9e0119b2955"
+      "bytes": 2119,
+      "sha256": "58d3f17986b2a364f84c5940830ba438b72577c653e4e47aa32a409f3240ee5a"
     },
     "cpp/CMakeLists.txt": {
       "bytes": 890,
       "sha256": "2a4b6957b1254ee685cbdd3ee4508f97e9ce4ae83e325b50b5e03c023722ef4d"
     },
     "cpp/README.md": {
-      "bytes": 2619,
-      "sha256": "a83e5aeeb7cb3a7a7ce2acf769a7ca9dd5240478ab204331acad465fc535868b"
+      "bytes": 3397,
+      "sha256": "75f6c004d0312b4c151226fd78065760fd2221ff0532ba56d796a52115feefc8"
     },
     "cpp/include/CodexAgent/Credentials.h": {
       "bytes": 1322,
       "sha256": "0287fabf064bfa840fe5a42061c2871946b813fa2d12c76af6cf98b6767cf570"
     },
     "cpp/include/CodexAgent/Runtime.h": {
-      "bytes": 2870,
-      "sha256": "150e8f5c493c49829ca2c49959ea9c5c8e852faae60ec5ebc53e1a3861768a26"
+      "bytes": 3171,
+      "sha256": "34e58d37a358f172f852da67d5748a4be2e0d8e07b218aa5e08b812cbb2bf22a"
     },
     "cpp/src/Credentials.cpp": {
       "bytes": 2113,
       "sha256": "598c024abaa3f75f230d80f47b37f9fc6e454539f89a39e68469f673f1466db6"
     },
     "cpp/src/Runtime.cpp": {
-      "bytes": 6640,
-      "sha256": "a84088c786d499f9fefadca9ccc6af4cd8b779647659f4f5dd945307385a75e8"
+      "bytes": 6839,
+      "sha256": "232cf47ae09b66ad5f143a22590262bcab5a61f29923da32001b26d0fd23660d"
     },
     "cpp/tests/RuntimeTest.cpp": {
       "bytes": 9997,
       "sha256": "b9e933cde5266c99eac1daf74bc2b0c2c7c8e2ca0d4371f9fd68bf6d11173092"
+    },
+    "codex-rs/maichat-agent/src/host_tools.rs": {
+      "bytes": 7636,
+      "sha256": "3535e9c6ce2b82c42e9251550d57bfe1c0542ea9865bfd1531742b1e5c34ddb6"
     }
   },
   "symlinks": {

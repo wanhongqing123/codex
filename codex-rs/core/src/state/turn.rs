@@ -128,7 +128,7 @@ pub(crate) struct RunningTask {
 pub(crate) struct TurnState {
     pending_approvals: Arc<PendingApprovals>,
     pending_elicitations: HashMap<(String, RequestId), oneshot::Sender<ElicitationResponse>>,
-    pending_dynamic_tools: HashMap<String, oneshot::Sender<DynamicToolCallResult>>,
+    pending_dynamic_tools: HashMap<String, crate::DynamicToolReply>,
     pub(crate) pending_input: TurnInputQueue,
     mailbox_delivery_phase: MailboxDeliveryPhase,
     pub(crate) tool_calls: u64,
@@ -387,14 +387,16 @@ impl TurnState {
         &mut self,
         key: String,
         tx: oneshot::Sender<DynamicToolCallResult>,
-    ) -> Option<oneshot::Sender<DynamicToolCallResult>> {
-        self.pending_dynamic_tools.insert(key, tx)
+        cancellation: CancellationToken,
+    ) -> Option<crate::DynamicToolReply> {
+        self.pending_dynamic_tools
+            .insert(key, crate::DynamicToolReply::new(tx, cancellation))
     }
 
     pub(crate) fn remove_pending_dynamic_tool(
         &mut self,
         key: &str,
-    ) -> Option<oneshot::Sender<DynamicToolCallResult>> {
+    ) -> Option<crate::DynamicToolReply> {
         self.pending_dynamic_tools.remove(key)
     }
 

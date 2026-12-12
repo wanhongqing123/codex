@@ -74,6 +74,7 @@ pub use guardian::ScoreAuthorization as GuardianScoreAuthorization;
 pub use guardian::guardian_policy_model;
 pub use session::approval_reply::ApprovalReply;
 pub use session::prompts::ReplyTo;
+pub use session::prompts::DynamicToolReply;
 pub use session::turn_context::TurnContext;
 pub use thread_startup_metadata::ThreadStartupMetadata;
 mod agent;

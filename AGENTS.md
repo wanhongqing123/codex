@@ -13,6 +13,9 @@ by the parent's exact gitlink. Use upstream Rust style and the pinned toolchain.
 - The public host lifecycle/credential/event interface is standard C++17 in
   cpp/, without Qt or a MaiAgent instance. Platforms adapt loading and wake
   scheduling; keep callback retention and queue bounds in the shared runtime.
+- Host tools are explicit opt-in. Preserve the original live dynamic-tool
+  waiter/cancellation signal, one-use reply identity and per-call approval.
+  Model arguments, saved history and view caches never grant execution authority.
 - Keep account database/log roots and callback generation/lifetime fences. Tests
   use owned temporary directories and loopback suppliers, never real chats,
   paid model requests, or a user's active desktop/App without authorization.

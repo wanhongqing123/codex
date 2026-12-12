@@ -38,6 +38,17 @@ Host tools are **not registered** by this interface. The user selects the initia
 common-tool scope before integration; linking this target grants no tools,
 permission decisions, account-data access, or additional model authentication.
 
+An opted-in host can supply `host_tools` in native options (capability bit8).
+Definitions enter the original Core dynamic-tool registry. Live requests carry
+one-use native IDs and a host-only `approval_granted` marker. Protected calls
+are published only after their live approval is consumed. The host validates
+the marker, account owner, cancellation and its own selected-tool directory
+before entering its ordinary tool implementation. `complete_host_tool` consumes
+the original waiter; neither model call IDs nor history recreate that authority.
+Its bounded result envelope may use 512 KiB via `DispatchKind::ToolResult`;
+ordinary commands retain the 64 KiB bound. Retry only status2/busy result
+submission, with the same envelope; never repeat execution to retry a result.
+
 Standalone verification (no Qt or Rust build required):
 
 ```sh

@@ -43,6 +43,7 @@ pub const PANIC: i32 = 3;
 pub const UNSUPPORTED: i32 = 4;
 const MAX_COMMAND: usize = 64 * 1024;
 const MAX_EVENT: usize = 8 * 1024 * 1024;
+const MAX_TOOL_RESULT: usize = 512 * 1024;
 const STACK_BYTES: usize = 8 * 1024 * 1024;
 
 pub type EventCallback = unsafe extern "C" fn(*const u8, usize, *mut c_void);
@@ -56,6 +57,8 @@ struct Options {
     helper_executable: Option<PathBuf>,
     account_generation: u64,
     model: MaichatModel,
+    #[serde(default)]
+    host_tools: Vec<crate::host_tools::Definition>,
     #[serde(default)]
     credential_binding: String,
     #[serde(default)]
@@ -145,6 +148,13 @@ enum Command {
         request_id: String,
         thread_id: String,
         model_route: Option<String>,
+    },
+    CompleteHostTool {
+        request_id: String,
+        thread_id: String,
+        tool_id: String,
+        output: String,
+        success: bool,
     },
     Shutdown,
 }
@@ -245,6 +255,7 @@ struct Session {
     approvals: Arc<Approvals>,
     live: Arc<tokio::sync::Mutex<LiveProjection>>,
     model_route: String,
+    host_tools: Arc<crate::host_tools::HostTools>,
 }
 struct JoinHandleGuard(tokio::task::JoinHandle<()>);
 impl Drop for JoinHandleGuard {
@@ -313,6 +324,7 @@ fn install_session(
     sessions: &mut HashMap<String, Session>,
     history_ready: bool,
     model_route: String,
+    definitions: Arc<Vec<crate::host_tools::Definition>>,
 ) {
     let (commands, mut events) = agent.into_parts();
     let thread_id = commands.thread_id().to_string();
@@ -334,6 +346,8 @@ fn install_session(
     let prompt_commands = commands.clone();
     let approvals = Arc::new(Approvals::default());
     let pending_approvals = Arc::clone(&approvals);
+    let host_tools = Arc::new(crate::host_tools::HostTools::default());
+    let host_calls = Arc::clone(&host_tools);
     let pump = tokio::spawn(async move {
         let mut watchers: Vec<JoinHandleGuard> = Vec::new();
         while let Ok(event) = events.next_event().await {
@@ -395,7 +409,40 @@ fn install_session(
             let mut display = projection.lock().await;
             display.observe(&event.msg);
             if display_event(&event.msg) {
-                sink.send("core_event", "", &owner, event);
+                sink.send("core_event", "", &owner, &event);
+            }
+            drop(display);
+            // Publish the original tool row before attaching its live approval.
+            // The host can then compose controls into that row, instead of
+            // manufacturing a separate fallback panel while the row is queued.
+            if let codex_protocol::protocol::EventMsg::ItemStarted(ref started) = event.msg {
+                if let codex_protocol::items::TurnItem::DynamicToolCall(ref item) = started.item {
+                    if let Some(bound) = host_calls
+                        .bind(&prompt_commands, &started.turn_id, item, &definitions)
+                        .await
+                    {
+                        if bound.requires_approval {
+                            publish_host_approval(&sink, "", &owner, &bound.request);
+                        } else {
+                            sink.send("host_tool_request", "", &owner, &bound.request);
+                        }
+                        let registry = Arc::clone(&host_calls);
+                        let target = Arc::clone(&sink);
+                        let thread = owner.clone();
+                        watchers.push(JoinHandleGuard(tokio::spawn(async move {
+                            let crate::host_tools::Bound { request, reply, mut response, .. } = bound;
+                            tokio::select! {
+                                _ = crate::host_tools::wait_closed(&reply) => (),
+                                result = &mut response => {
+                                    if let Ok(result) = result { crate::host_tools::send_reply(&reply, result); }
+                                }
+                            }
+                            registry.remove(&request.id).await;
+                            target.send("approval_closed", "", &thread, &request.id);
+                            target.send("host_tool_closed", "", &thread, &request.id);
+                        })));
+                    }
+                }
             }
         }
     });
@@ -403,12 +450,32 @@ fn install_session(
         thread_id,
         Session {
             model_route,
+            host_tools,
             commands,
             pump: JoinHandleGuard(pump),
             questions,
             approvals,
             live,
         },
+    );
+}
+
+fn publish_host_approval(
+    callback: &Callback,
+    request: &str,
+    thread: &str,
+    tool: &crate::host_tools::Request,
+) {
+    callback.send(
+        "approval",
+        request,
+        thread,
+        serde_json::json!({
+            "id": tool.id, "call_id": tool.call_id, "turn_id": tool.turn_id,
+            "title": "Tool approval", "summary": format!("{}\n{}", tool.tool, tool.arguments),
+            "choices": [ {"key":"allow","title":"Allow once","kind":"approve"},
+                         {"key":"deny","title":"Deny","kind":"reject"} ]
+        }),
     );
 }
 
@@ -549,10 +616,14 @@ async fn run(
         )),
     )
     .await?;
+    let definitions = Arc::new(options.host_tools);
     let mut sessions = HashMap::<String, Session>::new();
     callback.send("ready", "", "", ());
     while let Some(command) = receiver.recv().await {
         if instance.closing.load(Ordering::Acquire) || matches!(command, Command::Shutdown) {
+            for session in sessions.values() {
+                session.host_tools.cancel_all().await;
+            }
             if engine.shutdown_all(Duration::from_secs(5)).await {
                 for session in sessions.values() {
                     session.pump.0.abort();
@@ -578,6 +649,7 @@ async fn run(
                 };
                 let mut start = StartThreadOptions::new(route.config.clone());
                 start.history_mode = Some(codex_protocol::protocol::ThreadHistoryMode::Paginated);
+                start.dynamic_tools = crate::host_tools::specs(&definitions);
                 let result = if credentials.is_routed() {
                     engine
                         .start_with_credentials(
@@ -599,6 +671,7 @@ async fn run(
                         &mut sessions,
                         false,
                         selected.to_owned(),
+                        Arc::clone(&definitions),
                     ),
                     _ => callback.send("error", &request_id, "", "session_start_failed"),
                 }
@@ -649,6 +722,7 @@ async fn run(
                 thread_id,
             } => {
                 if let Some(session) = sessions.get(&thread_id) {
+                    session.host_tools.cancel_all().await;
                     match session.commands.interrupt().await {
                         Ok(id) => callback.send("accepted", &request_id, &thread_id, id),
                         Err(_) => {
@@ -820,6 +894,24 @@ async fn run(
                 choice_key,
             } => {
                 if let Some(session) = sessions.get(&thread_id) {
+                    if approval_id.starts_with("host-tool-") {
+                        match session.host_tools.decide(&approval_id, &choice_key).await {
+                            Ok(request) => {
+                                callback.send("approval_closed", "", &thread_id, &approval_id);
+                                if let Some(request) = request {
+                                    callback.send("host_tool_request", "", &thread_id, request);
+                                }
+                                callback.send("approval_queued", &request_id, &thread_id, ());
+                            }
+                            Err(_) => callback.send(
+                                "error",
+                                &request_id,
+                                &thread_id,
+                                "approval_not_admitted",
+                            ),
+                        }
+                        continue;
+                    }
                     match session.approvals.decide(&approval_id, &choice_key).await {
                         Ok(()) => callback.send("approval_queued", &request_id, &thread_id, ()),
                         Err(_) => {
@@ -839,6 +931,12 @@ async fn run(
                         .approvals
                         .publish_snapshot(|approval| {
                             callback.send("approval", &request_id, &thread_id, approval)
+                        })
+                        .await;
+                    session
+                        .host_tools
+                        .publish_pending(|tool| {
+                            publish_host_approval(&callback, &request_id, &thread_id, tool)
                         })
                         .await;
                     callback.send("pending_approvals_complete", &request_id, &thread_id, ());
@@ -941,20 +1039,17 @@ async fn run(
                         callback.send("error", &request_id, &thread_id, "unknown_model_route");
                         continue;
                     };
-                    let result = if credentials.is_routed() {
-                        engine
-                            .resume_with_credentials(
-                                route.config.clone(),
-                                id,
-                                Arc::new(Provider(
-                                    Arc::clone(&credentials),
-                                    route.credential_binding.clone(),
-                                )),
-                            )
-                            .await
-                    } else {
-                        engine.resume(route.config.clone(), id).await
-                    };
+                    let result = engine
+                        .resume_with_host_tools(
+                            route.config.clone(),
+                            id,
+                            Arc::new(Provider(
+                                Arc::clone(&credentials),
+                                route.credential_binding.clone(),
+                            )),
+                            crate::host_tools::specs(&definitions),
+                        )
+                        .await;
                     match result {
                         Ok(agent) => install_session(
                             agent,
@@ -963,10 +1058,39 @@ async fn run(
                             &mut sessions,
                             true,
                             selected,
+                            Arc::clone(&definitions),
                         ),
                         Err(_) => {
                             callback.send("error", &request_id, &thread_id, "session_resume_failed")
                         }
+                    }
+                } else {
+                    callback.send("error", &request_id, &thread_id, "unknown_thread");
+                }
+            }
+            Command::CompleteHostTool {
+                request_id,
+                thread_id,
+                tool_id,
+                output,
+                success,
+            } => {
+                if let Some(session) = sessions.get(&thread_id) {
+                    let response = codex_protocol::dynamic_tools::DynamicToolCallResult::ContentItems(
+                        codex_protocol::dynamic_tools::DynamicToolResponse {
+                            content_items: vec![codex_protocol::dynamic_tools::DynamicToolCallOutputContentItem::InputText { text: output }],
+                            success,
+                        });
+                    match session.host_tools.complete(&tool_id, response).await {
+                        Ok(()) => {
+                            callback.send("host_tool_result_queued", &request_id, &thread_id, ())
+                        }
+                        Err(_) => callback.send(
+                            "error",
+                            &request_id,
+                            &thread_id,
+                            "host_tool_result_not_admitted",
+                        ),
                     }
                 } else {
                     callback.send("error", &request_id, &thread_id, "unknown_thread");
@@ -977,6 +1101,7 @@ async fn run(
                 thread_id,
             } => {
                 if let Some(session) = sessions.get(&thread_id) {
+                    session.host_tools.cancel_all().await;
                     if session.commands.shutdown().await.is_ok() {
                         if let Some(mut session) = sessions.remove(&thread_id) {
                             session.pump.0.abort();
@@ -1005,7 +1130,7 @@ pub extern "C" fn maichat_codex_abi_version() -> u32 {
 /// Optional ABI3 feature query. Older ABI3 libraries expose only text/interrupt.
 #[unsafe(no_mangle)]
 pub extern "C" fn maichat_codex_capabilities() -> u64 {
-    1 | 2 | 4 | 8 | 16 | 32 | 64 | 128 // text, interrupt, history, approvals, questions, tool fields, live snapshot
+    1 | 2 | 4 | 8 | 16 | 32 | 64 | 128 | 256 // host dynamic tools over the same live Core
 }
 
 pub(crate) fn during_callback<R>(work: impl FnOnce() -> R) -> R {
@@ -1038,7 +1163,8 @@ fn valid_request(command: &Command) -> bool {
         | Command::PendingQuestions { request_id, .. }
         | Command::LiveSnapshot { request_id, .. }
         | Command::Catalog { request_id, .. }
-        | Command::Resume { request_id, .. } => request_id,
+        | Command::Resume { request_id, .. }
+        | Command::CompleteHostTool { request_id, .. } => request_id,
         Command::Shutdown => return false,
     };
     !id.is_empty() && id.len() <= 128 && id.bytes().all(|byte| byte.is_ascii_graphic())
@@ -1134,6 +1260,9 @@ unsafe fn create_engine(
             || !options.workspace.is_absolute()
             || options.account_generation == 0
         {
+            return INVALID;
+        }
+        if !crate::host_tools::validate(&options.host_tools) {
             return INVALID;
         }
         if !options.model.is_supported() {
@@ -1266,7 +1395,7 @@ pub unsafe extern "C" fn maichat_codex_engine_dispatch(
     len: usize,
 ) -> i32 {
     boundary(|| {
-        if json.is_null() || len == 0 || len > MAX_COMMAND {
+        if json.is_null() || len == 0 || len > MAX_TOOL_RESULT {
             return INVALID;
         }
         // Caller supplies this readable input range; parsing does not retain it.
@@ -1275,7 +1404,9 @@ pub unsafe extern "C" fn maichat_codex_engine_dispatch(
         else {
             return INVALID;
         };
-        if !valid_request(&command) {
+        if (len > MAX_COMMAND && !matches!(&command, Command::CompleteHostTool { .. }))
+            || !valid_request(&command)
+        {
             return INVALID;
         }
         let Ok(all) = instances().lock() else {
