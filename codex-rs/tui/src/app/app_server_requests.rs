@@ -146,16 +146,25 @@ impl PendingAppServerRequests {
             .unwrap_or_else(|_| thread_id.to_string())
     }
 
+    #[cfg(test)]
     pub(super) fn clear(&mut self) {
-        self.exec.pending.clear();
-        self.exec.summaries.clear();
-        self.exec.resolved.clear();
-        self.exec.resolved_order.clear();
-        self.file_change_approvals.clear();
-        self.permissions_approvals.clear();
-        self.user_inputs.clear();
-        self.mcp_requests.clear();
-        self.user_verification.clear();
+        self.retain_threads(|_| false);
+    }
+
+    pub(super) fn retain_threads(&mut self, mut keep: impl FnMut(&str) -> bool) {
+        // Pending command replies and their decision audit share the thread lifecycle. Retaining
+        // only pending replies would leak summaries and let stale FIFO entries evict live audits.
+        self.exec.pending.retain(|(thread, _), _| keep(thread));
+        self.exec.summaries.retain(|(thread, _), _| keep(thread));
+        self.exec.resolved.retain(|(thread, _), _| keep(thread));
+        self.exec.resolved_order.retain(|(thread, _)| keep(thread));
+        self.file_change_approvals
+            .retain(|(thread, _), _| keep(thread));
+        self.permissions_approvals
+            .retain(|(thread, _), _| keep(thread));
+        self.user_inputs.retain(|(thread, _), _| keep(thread));
+        self.mcp_requests.retain(|key, _| keep(&key.thread_id));
+        self.user_verification.retain_threads(keep);
     }
 
     pub(super) fn cancel_thread_verification(&mut self, thread_id: &str) {
@@ -842,6 +851,106 @@ mod tests {
             app_size <= 64 * 1024,
             "App grew too large for the Windows main stack: {app_size}"
         );
+    }
+
+    #[test]
+    fn retain_threads_preserves_exec_pending_summary_and_winner_only_for_retained_threads() {
+        let mut pending = PendingAppServerRequests::default();
+        for thread_id in ["retained", "discarded"] {
+            pending.restore_exec_approval(
+                thread_id,
+                "waiting".to_string(),
+                AppServerRequestId::Integer(1),
+            );
+            pending.restore_exec_approval(
+                thread_id,
+                "decided".to_string(),
+                AppServerRequestId::Integer(2),
+            );
+            pending
+                .take_resolution(
+                    thread_id,
+                    Op::exec_approval(
+                        "decided".to_string(),
+                        None,
+                        CommandExecutionApprovalDecision::Decline,
+                    ),
+                )
+                .expect("decision serializes")
+                .expect("approval is pending");
+            pending.note_exec_approval_resolved(
+                thread_id,
+                "decided",
+                CommandExecutionApprovalDecision::Decline,
+                ExecApprovalResolutionSource::RemoteImInput,
+            );
+        }
+
+        pending.retain_threads(|thread| thread == "retained");
+
+        assert_eq!(
+            pending.exec_approval_ids_for_thread("retained"),
+            ["waiting"]
+        );
+        assert!(pending.exec_approval_ids_for_thread("discarded").is_empty());
+        let winner = pending
+            .resolved_exec_approval("retained", "decided")
+            .expect("retained thread keeps its decision audit");
+        assert_eq!(winner.decision, CommandExecutionApprovalDecision::Decline);
+        assert_eq!(winner.source, ExecApprovalResolutionSource::RemoteImInput);
+        assert!(
+            pending
+                .resolved_exec_approval("discarded", "decided")
+                .is_none()
+        );
+        assert_eq!(
+            pending.exec.summaries.keys().cloned().collect::<Vec<_>>(),
+            [("retained".to_string(), "waiting".to_string())]
+        );
+        assert_eq!(
+            pending
+                .exec
+                .resolved_order
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>(),
+            [("retained".to_string(), "decided".to_string())]
+        );
+
+        // Clearing uses the same lifecycle path and must also forget completed decisions.
+        pending.clear();
+        assert!(pending.exec.pending.is_empty());
+        assert!(pending.exec.summaries.is_empty());
+        assert!(pending.exec.resolved.is_empty());
+        assert!(pending.exec.resolved_order.is_empty());
+    }
+
+    #[test]
+    fn retaining_threads_removes_fifo_entries_before_a_thread_reuses_approval_ids() {
+        let mut pending = PendingAppServerRequests::default();
+        for index in 0..super::MAX_RESOLVED_EXEC_APPROVAL_AUDIT {
+            pending.note_exec_approval_resolved(
+                "returning-thread",
+                &index.to_string(),
+                CommandExecutionApprovalDecision::Accept,
+                ExecApprovalResolutionSource::LocalTui,
+            );
+        }
+        pending.retain_threads(|_| false);
+        // A later attachment can reuse approval IDs. An old FIFO key must not immediately
+        // expire the new audit when it is inserted under that same thread and approval ID.
+        pending.note_exec_approval_resolved(
+            "returning-thread",
+            "0",
+            CommandExecutionApprovalDecision::Decline,
+            ExecApprovalResolutionSource::RemoteDecision,
+        );
+        let winner = pending
+            .resolved_exec_approval("returning-thread", "0")
+            .expect("fresh winner survives old thread cleanup");
+        assert_eq!(winner.decision, CommandExecutionApprovalDecision::Decline);
+        assert_eq!(winner.source, ExecApprovalResolutionSource::RemoteDecision);
+        assert_eq!(pending.exec.resolved_order.len(), 1);
     }
 
     #[test]

@@ -9,7 +9,7 @@ expression: render_bottom_popup(&app.chat_widget, width)
                                                           │
 
                 Update daemon and exit Codex?
-                Use this CLI package v0.174.0+multi-ai.2d42293d1d from C:\cli-
+                Use this CLI package v0.175.0+multi-ai.e238de1bcd from C:\cli-
                 build\bin\codex. Copy the complete package and pin it against
                 automatic updates.
                 This may restart the daemon and interrupt active or queued work.
