@@ -139,7 +139,7 @@ def main():
     removed_patches = prune_unused_patches(manifest_path, lock_path, normalized_lock)
     files = {}
     for path in sorted(destination.rglob("*")):
-        if path.is_file() and not path.is_symlink():
+        if path.is_file() and not path.is_symlink() and path != destination / "MAI_UPSTREAM.json":
             with path.open("rb") as stream:
                 files[str(path.relative_to(destination))] = {
                     "bytes": path.stat().st_size,

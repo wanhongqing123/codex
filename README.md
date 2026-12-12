@@ -1,83 +1,44 @@
-<p align="center"><strong>Codex CLI</strong> is a coding agent from OpenAI that runs locally on your computer.
-<p align="center">
-  <img src="https://github.com/openai/codex/blob/main/.github/codex-cli-splash.png" alt="Codex CLI splash" width="80%" />
-</p>
-</br>
-If you want Codex in your code editor (VS Code, Cursor, Windsurf), <a href="https://developers.openai.com/codex/ide">install in your IDE.</a>
-</br>If you want the desktop app experience, run <code>codex app</code> or visit <a href="https://chatgpt.com/codex?app-landing-page=true">the Codex App page</a>.
-</br>If you are looking for the <em>cloud-based agent</em> from OpenAI, <strong>Codex Web</strong>, go to <a href="https://chatgpt.com/codex">chatgpt.com/codex</a>.</p>
+# CodexAgent
 
----
+Independent in-process Codex Agent module for MaiChat, beside `MaiAgent/` and
+`MaiChat/`. The parent repository pins this module with a Git submodule commit.
+The maintained branch is `wanhongqing123/codex:maichat/agent`.
 
-## Quickstart
+The module contains the retained original Codex core, model/tool/history/MCP
+implementation and the `codex-rs/maichat-agent` host entry. CLI, TUI, app-server
+frontends and their unneeded packages are physically omitted from this tree;
+necessary shared protocol types and test-support packages remain.
 
-### Installing and running Codex CLI
+MaiChat owns the UI, account login, supplier/model configuration and live
+credential callbacks. There is no Codex/ChatGPT login fallback or separate Agent
+server. A small original executor helper provides filesystem/patch/sandbox
+re-entry only. It owns no Agent, account or model.
 
-Run the following on Mac or Linux to install Codex CLI:
+## Checkout and build
 
-```shell
-curl -fsSL https://chatgpt.com/codex/install.sh | sh
+From the parent repository:
+
+```sh
+git submodule update --init CodexAgent
+cmake --build <existing-desktop-build> --target maichat
 ```
 
-Run the following on Windows to install Codex CLI:
+From this module (pinned Rust1.99.1 toolchain):
 
-```shell
-powershell -ExecutionPolicy ByPass -c "irm https://chatgpt.com/codex/install.ps1 | iex"
+```sh
+cd codex-rs
+cargo build --offline --locked --release -p codex-maichat-agent --lib --bin maichat-codex-helper
+cargo test --offline --locked -p codex-maichat-agent --profile dev-small
+python3 maichat-agent/audit.py --output <owned-report.json>
 ```
 
-The standalone installers download from `https://releases.openai.com/codex` by default and fall back to GitHub Releases if a metadata or asset download is unavailable. To force GitHub Releases, set `CODEX_INSTALLER_USE_RELEASES_OPENAI_COM` to `false` (`0` and `no` are also accepted):
+The existing locked external crate sources are in `codex-rs/rust-vendor`, so a
+clean module checkout can resolve without downloading dependency crates. Rust
+and the native platform toolchain must be installed separately. No dependency
+submodules or alternate Agent execution core are added.
 
-```shell
-curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_INSTALLER_USE_RELEASES_OPENAI_COM=false sh
-```
-
-```powershell
-$env:CODEX_INSTALLER_USE_RELEASES_OPENAI_COM='false'; irm https://chatgpt.com/codex/install.ps1 | iex
-```
-
-Codex CLI can also be installed via the following package managers:
-
-```shell
-# Install using npm
-npm install -g @openai/codex
-```
-
-```shell
-# Install using Homebrew
-brew install --cask codex
-```
-
-Then simply run `codex` to get started.
-
-<details>
-<summary>You can also go to the <a href="https://github.com/openai/codex/releases/latest">latest GitHub Release</a> and download the appropriate binary for your platform.</summary>
-
-Each GitHub Release contains many executables, but in practice, you likely want one of these:
-
-- macOS
-  - Apple Silicon/arm64: `codex-aarch64-apple-darwin.tar.gz`
-  - x86_64 (older Mac hardware): `codex-x86_64-apple-darwin.tar.gz`
-- Linux
-  - x86_64: `codex-x86_64-unknown-linux-musl.tar.gz`
-  - arm64: `codex-aarch64-unknown-linux-musl.tar.gz`
-
-Each archive contains a single entry with the platform baked into the name (e.g., `codex-x86_64-unknown-linux-musl`), so you likely want to rename it to `codex` after extracting it.
-
-</details>
-
-### Using Codex with your ChatGPT plan
-
-Run `codex` and select **Sign in with ChatGPT**. We recommend signing into your ChatGPT account to use Codex as part of your Plus, Pro, Business, Edu, or Enterprise plan. [Learn more about what's included in your ChatGPT plan](https://help.openai.com/en/articles/11369540-codex-in-chatgpt).
-
-You can also use Codex with an API key, but this requires [additional setup](https://developers.openai.com/codex/auth#sign-in-with-an-api-key).
-
-## Docs
-
-- [**Codex Documentation**](https://developers.openai.com/codex)
-- [**Contributing**](./docs/contributing.md)
-- [**Installing & building**](./docs/install.md)
-- [**Native libraries & iOS device testing（中文）**](./docs/native-library-build.md)
-- [**iOS test App code walkthrough（中文）**](./docs/ios-native-test-app.md)
-- [**Open source fund**](./docs/open-source-fund.md)
-
-This repository is licensed under the [Apache-2.0 License](LICENSE).
+`MAI_UPSTREAM.json` records original source-base hashes and transformations;
+`MAI_CRATES.json` records dependency versions/licenses/checksums. The actual
+module version is the Git commit pinned by the parent, not the source-base ID.
+Keep upstream `LICENSE`, `NOTICE` and retained component notices. See
+`codex-rs/maichat-agent/README.md` for the host API and verification boundaries.
