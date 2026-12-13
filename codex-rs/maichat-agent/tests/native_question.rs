@@ -72,6 +72,10 @@ fn original_local_command_executes_and_reaches_the_model_continuation() -> anyho
     run_case(Case::LocalExec)
 }
 #[test]
+fn full_access_executes_owned_command_without_prompt() -> anyhow::Result<()> {
+    run_case(Case::FullExec)
+}
+#[test]
 fn original_exec_approval_answers_once_and_reaches_real_execution() -> anyhow::Result<()> {
     run_case(Case::ApproveExec)
 }
@@ -84,12 +88,16 @@ enum Case {
     Question,
     StopQuestion,
     LocalExec,
+    FullExec,
     ApproveExec,
     StopExec,
 }
 fn run_case(case: Case) -> anyhow::Result<()> {
     let stop = matches!(case, Case::StopQuestion | Case::StopExec);
-    let local_execution = matches!(case, Case::LocalExec | Case::ApproveExec | Case::StopExec);
+    let local_execution = matches!(
+        case,
+        Case::LocalExec | Case::FullExec | Case::ApproveExec | Case::StopExec
+    );
     let approval = matches!(case, Case::ApproveExec | Case::StopExec);
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let url = format!("http://{}/v1", listener.local_addr()?);
@@ -268,6 +276,22 @@ fn run_case(case: Case) -> anyhow::Result<()> {
     );
     let started = wait(&rx, "session_started");
     let thread = started["thread_id"].as_str().unwrap();
+    // Exercise the original on-request scenario via the live host control.
+    // A config file cannot override the restricted default for a new thread.
+    if matches!(case, Case::LocalExec | Case::FullExec) {
+        let policy = if matches!(case, Case::FullExec) {
+            "full_access"
+        } else {
+            "assisted"
+        };
+        assert_eq!(
+            send(
+                json!({"command":"select_permission_policy","request_id":"pick","thread_id":thread,"policy":policy})
+            ),
+            OK
+        );
+        assert_eq!(wait(&rx, "permission_policy")["payload"]["policy"], policy);
+    }
     assert_eq!(
         send(
             json!({"command":"send","request_id":"owned-input","thread_id":thread,"text":"Owned native model prompt"})
@@ -279,6 +303,21 @@ fn run_case(case: Case) -> anyhow::Result<()> {
     let mut aborted = false;
     if approval {
         let prompt = wait(&rx, "approval");
+        // No in-flight escalation may answer or clear this original waiter.
+        assert_eq!(
+            send(
+                json!({"command":"select_permission_policy","request_id":"busy","thread_id":thread,"policy":"full_access"})
+            ),
+            OK
+        );
+        loop {
+            let response = rx.recv_timeout(Duration::from_secs(20))?;
+            if response["request_id"] == "busy" {
+                assert_eq!(response["kind"], "error");
+                assert_eq!(response["payload"], "permission_policy_rejected");
+                break;
+            }
+        }
         if let Some(path) = std::env::var_os("MAICHAT_OWNED_APPROVAL_CAPTURE") {
             if !stop {
                 std::fs::write(path, serde_json::to_vec_pretty(&prompt)?)?;

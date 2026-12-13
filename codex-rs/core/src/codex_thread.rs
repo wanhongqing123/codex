@@ -1069,6 +1069,12 @@ impl CodexThread {
         self.session.preview_settings(&updates).await
     }
 
+    /// Expire session-only tool grants when a host switches approval modes.
+    /// Does not change durable rules or resolve any outstanding live prompt.
+    pub async fn clear_cached_tool_approvals(&self) {
+        *self.session.services.tool_approvals.lock().await = Default::default();
+    }
+
     /// Queues settings for future turns and waits for Core to accept or reject them.
     /// Rejections are returned to the caller instead of emitted as thread errors. A host-root
     /// service-tier update also waits for local host acceptance outside Core's submission loop.

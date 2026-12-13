@@ -97,6 +97,15 @@ enum Command {
         cursor: Option<String>,
         limit: usize,
     },
+    PermissionPolicy {
+        request_id: String,
+        thread_id: String,
+    },
+    SelectPermissionPolicy {
+        request_id: String,
+        thread_id: String,
+        policy: crate::policy::Policy,
+    },
     ModelConfiguration {
         request_id: String,
         thread_id: String,
@@ -485,6 +494,16 @@ struct PreparedRoute {
     model: MaichatModel,
 }
 
+async fn publish_policy(session: &Session, request: &str, thread: &str, callback: &Callback) {
+    let policy = session.commands.policy().await;
+    callback.send(
+        "permission_policy",
+        request,
+        thread,
+        serde_json::json!({"policy":policy}),
+    );
+}
+
 async fn publish_model_configuration(
     session: &Session,
     request: &str,
@@ -745,6 +764,39 @@ async fn run(
                         Err(_) => {
                             callback.send("error", &request_id, &thread_id, "history_read_failed")
                         }
+                    }
+                } else {
+                    callback.send("error", &request_id, &thread_id, "unknown_thread");
+                }
+            }
+            Command::PermissionPolicy {
+                request_id,
+                thread_id,
+            } => {
+                if let Some(session) = sessions.get(&thread_id) {
+                    publish_policy(session, &request_id, &thread_id, &callback).await;
+                } else {
+                    callback.send("error", &request_id, &thread_id, "unknown_thread");
+                }
+            }
+            Command::SelectPermissionPolicy {
+                request_id,
+                thread_id,
+                policy,
+            } => {
+                if let Some(session) = sessions.get(&thread_id) {
+                    if session.commands.select_policy(policy).await.is_err() {
+                        callback.send(
+                            "error",
+                            &request_id,
+                            &thread_id,
+                            "permission_policy_rejected",
+                        );
+                        // A managed configuration can differ from both the request
+                        // and the previous observation. Always re-read on failure.
+                        publish_policy(session, "", &thread_id, &callback).await;
+                    } else {
+                        publish_policy(session, &request_id, &thread_id, &callback).await;
                     }
                 } else {
                     callback.send("error", &request_id, &thread_id, "unknown_thread");
@@ -1130,7 +1182,7 @@ pub extern "C" fn maichat_codex_abi_version() -> u32 {
 /// Optional ABI3 feature query. Older ABI3 libraries expose only text/interrupt.
 #[unsafe(no_mangle)]
 pub extern "C" fn maichat_codex_capabilities() -> u64 {
-    1 | 2 | 4 | 8 | 16 | 32 | 64 | 128 | 256 // host dynamic tools over the same live Core
+    1 | 2 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512 // Includes native per-thread permissions.
 }
 
 pub(crate) fn during_callback<R>(work: impl FnOnce() -> R) -> R {
@@ -1155,6 +1207,8 @@ fn valid_request(command: &Command) -> bool {
         | Command::Close { request_id, .. }
         | Command::History { request_id, .. }
         | Command::ToolField { request_id, .. }
+        | Command::PermissionPolicy { request_id, .. }
+        | Command::SelectPermissionPolicy { request_id, .. }
         | Command::ModelConfiguration { request_id, .. }
         | Command::SelectModel { request_id, .. }
         | Command::AnswerQuestion { request_id, .. }

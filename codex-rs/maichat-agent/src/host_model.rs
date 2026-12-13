@@ -95,6 +95,11 @@ impl MaichatModel {
             .codex_home(storage)
             .harness_overrides(ConfigOverrides {
                 cwd: Some(workspace),
+                // New host conversations start restricted, independently of
+                // desktop preferences from another engine or identity.
+                approval_policy: Some(crate::policy::Policy::Ask.settings().0),
+                permission_profile: Some(crate::policy::Policy::Ask.settings().1),
+                approvals_reviewer: Some(codex_protocol::config_types::ApprovalsReviewer::User),
                 model: Some(self.id.clone()),
                 model_provider: Some("maichat".to_owned()),
                 codex_self_exe: helper,

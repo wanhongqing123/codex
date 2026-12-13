@@ -85,6 +85,7 @@ fn model(id: &str, url: &str) -> Value {
 }
 #[test]
 fn native_routes_keep_credentials_and_reject_cross_provider_mutation() -> anyhow::Result<()> {
+    assert_ne!(maichat_codex_capabilities() & 512, 0);
     let listener = TcpListener::bind("127.0.0.1:0")?;
     listener.set_nonblocking(true)?;
     let addr = listener.local_addr()?;
@@ -235,6 +236,20 @@ fn native_routes_keep_credentials_and_reject_cross_provider_mutation() -> anyhow
     send(json!({"command":"start","request_id":"start-A"}));
     let started = wait(&rx, "session_started", "start-A")?;
     let first = started["thread_id"].as_str().unwrap().to_owned();
+    send(json!({"command":"permission_policy","request_id":"initial","thread_id":first}));
+    assert_eq!(
+        wait(&rx, "permission_policy", "initial")?["payload"]["policy"],
+        "ask"
+    );
+    for policy in ["assisted", "full_access", "ask", "assisted"] {
+        send(
+            json!({"command":"select_permission_policy","request_id":"pick","thread_id":first,"policy":policy}),
+        );
+        assert_eq!(
+            wait(&rx, "permission_policy", "pick")?["payload"]["policy"],
+            policy
+        );
+    }
     send(json!({"command":"model_configuration","request_id":"model-A","thread_id":first}));
     let state = wait(&rx, "model_configuration", "model-A")?;
     assert_eq!(state["payload"]["model"], "owned-A");
@@ -301,6 +316,11 @@ fn native_routes_keep_credentials_and_reject_cross_provider_mutation() -> anyhow
     wait(&rx, "session_closed", "close-A2")?;
     send(json!({"command":"resume","request_id":"cold-A2","thread_id":first}));
     let cold = wait(&rx, "session_started", "cold-A2")?;
+    send(json!({"command":"permission_policy","request_id":"restored","thread_id":first}));
+    assert_eq!(
+        wait(&rx, "permission_policy", "restored")?["payload"]["policy"],
+        "assisted"
+    );
     assert_eq!(cold["payload"]["model"], "owned-A2");
     assert_eq!(cold["payload"]["reasoning_effort"], "low");
     send(

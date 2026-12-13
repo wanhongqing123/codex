@@ -170,11 +170,21 @@ impl Approvals {
             return Ok(None);
         };
         let closed = Box::pin(reply.closed());
-        let decisions = vec![
+        // Only an ordinary file change can use Core's per-file session
+        // cache. Retries, escalations and directory grants remain one-shot.
+        let remember = request.grant_root.is_none()
+            && request.reason.is_none()
+            && !request.changes.is_empty()
+            && commands.policy().await == Some(crate::policy::Policy::Assisted);
+        let mut decisions = vec![
             ReviewDecision::Approved,
             ReviewDecision::denied("User denied file changes"),
             ReviewDecision::Abort,
         ];
+        if remember {
+            // Keep the less permissive one-time action available too.
+            decisions.insert(0, ReviewDecision::ApprovedForSession);
+        }
         let display = LiveApproval {
             id: id.to_string(),
             call_id: request.call_id.clone(),

@@ -13,6 +13,7 @@ mod host_tools;
 mod live;
 pub mod native;
 mod native_credentials;
+mod policy;
 mod questions;
 pub mod tools;
 
@@ -206,6 +207,15 @@ impl MaichatEngine {
         if let Some(effort) = metadata.reasoning_effort {
             config.model_reasoning_effort = Some(effort);
         }
+        // Only original thread settings are authoritative, never transcript
+        // text, model arguments, or a previous account's desktop preferences.
+        if let Some(policy) =
+            policy::Policy::from_settings(metadata.approval_mode, &metadata.permission_profile)
+        {
+            let (approval, permissions) = policy.settings();
+            config.permissions.approval_policy.set(approval)?;
+            config.permissions.set_permission_profile(permissions)?;
+        }
         let history = store
             .load_latest_model_context(LoadThreadHistoryParams {
                 thread_id: id,
@@ -360,9 +370,15 @@ impl MaichatAgentCommands {
     /// cached configured event must not relabel a warm-reopened changed model.
     pub async fn configured_observation(&self) -> SessionConfiguredEvent {
         let mut value = self.configured.clone();
-        let (model, effort) = self.model_selection().await;
-        value.model = model;
-        value.reasoning_effort = effort;
+        // Report a coherent current snapshot on a warm reopen, including
+        // permission changes made since the original SessionConfigured event.
+        let current = self.thread.configured_snapshot().await;
+        value.model = current.model;
+        value.reasoning_effort = current.reasoning_effort;
+        value.approval_policy = current.approval_policy;
+        value.approvals_reviewer = current.approvals_reviewer;
+        value.permission_profile = current.permission_profile;
+        value.active_permission_profile = current.active_permission_profile;
         value
     }
     pub async fn select_model(
