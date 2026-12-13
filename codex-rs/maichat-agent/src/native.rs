@@ -82,10 +82,18 @@ enum Command {
         request_id: String,
         thread_id: String,
         text: String,
+        expected_turn_id: Option<String>,
+    },
+    SyncHistory {
+        request_id: String,
+        thread_id: String,
+        cursor: Option<String>,
+        limit: usize,
     },
     Interrupt {
         request_id: String,
         thread_id: String,
+        expected_turn_id: Option<String>,
     },
     Close {
         request_id: String,
@@ -699,6 +707,7 @@ async fn run(
                 request_id,
                 thread_id,
                 text,
+                expected_turn_id,
             } => {
                 if let Some(session) = sessions.get(&thread_id) {
                     let request = TurnInputRequest::new(TurnInput::UserInput {
@@ -708,6 +717,23 @@ async fn run(
                         }],
                         client_id: Some(request_id.clone()),
                     });
+                    if let Some(expected) = expected_turn_id {
+                        // An obsolete mobile steer must never start a fresh turn.
+                        match session.commands.thread.steer_turn(request, expected).await {
+                            Ok(codex_protocol::turn_input::SteerSubmission::Steered {
+                                turn_id,
+                            }) => {
+                                callback.send("input_steered", &request_id, &thread_id, [turn_id])
+                            }
+                            _ => callback.send(
+                                "error",
+                                &request_id,
+                                &thread_id,
+                                "input_not_submitted",
+                            ),
+                        }
+                        continue;
+                    }
                     match session.commands.send(request).await {
                         Ok(TurnInputSubmission::Started {
                             turn_id,
@@ -736,11 +762,35 @@ async fn run(
                     callback.send("error", &request_id, &thread_id, "unknown_thread");
                 }
             }
+            Command::SyncHistory {
+                request_id,
+                thread_id,
+                cursor,
+                limit,
+            } => match engine.sync_history(&thread_id, cursor, limit).await {
+                Ok(page) => callback.send("history_page", &request_id, &thread_id, page),
+                Err(_) => callback.send("error", &request_id, &thread_id, "history_read_failed"),
+            },
             Command::Interrupt {
                 request_id,
                 thread_id,
+                expected_turn_id,
             } => {
                 if let Some(session) = sessions.get(&thread_id) {
+                    // Revalidate in the serialized native command loop before
+                    // cancelling host calls, including on a late remote Stop.
+                    if let Some(turn) = expected_turn_id {
+                        if session
+                            .commands
+                            .thread
+                            .active_turn_root(&turn)
+                            .await
+                            .is_none()
+                        {
+                            callback.send("error", &request_id, &thread_id, "interrupt_rejected");
+                            continue;
+                        }
+                    }
                     session.host_tools.cancel_all().await;
                     match session.commands.interrupt().await {
                         Ok(id) => callback.send("accepted", &request_id, &thread_id, id),
@@ -1182,7 +1232,7 @@ pub extern "C" fn maichat_codex_abi_version() -> u32 {
 /// Optional ABI3 feature query. Older ABI3 libraries expose only text/interrupt.
 #[unsafe(no_mangle)]
 pub extern "C" fn maichat_codex_capabilities() -> u64 {
-    1 | 2 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512 // Includes native per-thread permissions.
+    1 | 2 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512 | 1024 // Includes passive root history and turn checks.
 }
 
 pub(crate) fn during_callback<R>(work: impl FnOnce() -> R) -> R {
@@ -1206,6 +1256,7 @@ fn valid_request(command: &Command) -> bool {
         | Command::Interrupt { request_id, .. }
         | Command::Close { request_id, .. }
         | Command::History { request_id, .. }
+        | Command::SyncHistory { request_id, .. }
         | Command::ToolField { request_id, .. }
         | Command::PermissionPolicy { request_id, .. }
         | Command::SelectPermissionPolicy { request_id, .. }

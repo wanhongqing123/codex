@@ -16,7 +16,8 @@
     "Portable routed resolver overload for existing mobile account services, retaining callbacks through busy native shutdown",
     "Use existing rustix FileType normalization for no-follow Unix metadata/removal, preserving link rejection across Android ARM32 libc mode-width differences",
     "Retain an exact 10-word PagableArcInner footprint assertion for Android ARM32; keep existing 64-bit and other 32-bit assertions and paging behavior unchanged",
-    "ABI3 per-thread permission settings use original Core settings, clear cached tool approvals on changes and preserve one-use host tool decisions"
+    "ABI3 per-thread permission settings use original Core settings, clear cached tool approvals on changes and preserve one-use host tool decisions",
+    "ABI3 passive history reads for same-account desktop roots and expected-turn steering and interrupt checks"
   ],
   "removedLockPackages": 309,
   "removedUnusedPatches": [
@@ -18321,8 +18322,8 @@
       "sha256": "315161f6d3ff2c70854c8fbe82fbdc8d2bde67c3f9231cc7a236130d6fe9e4ad"
     },
     "codex-rs/maichat-agent/include/maichat_codex_agent.h": {
-      "bytes": 8080,
-      "sha256": "8df4f162fabf8da592bfb28fedbb7953b6b3313c5415df7c5b99e107b7600270"
+      "bytes": 8271,
+      "sha256": "9e64efa8506460f077737cd3173af5712dff2a2223f797473ccbb2e483b4bf42"
     },
     "codex-rs/maichat-agent/src/approvals.rs": {
       "bytes": 10359,
@@ -18345,16 +18346,16 @@
       "sha256": "d4093535040ca89b1298ba879c2af22c42eb4d265ed2b6c3c4bbab78a81a8c84"
     },
     "codex-rs/maichat-agent/src/lib.rs": {
-      "bytes": 20425,
-      "sha256": "c650fa200bb8681dc7963b324cb389bf24f4f643ec29ae0f41fdea36e295c06d"
+      "bytes": 21587,
+      "sha256": "5590466e20b6dfbdb995b9798bb6a00d194bc1873a6da954e77c01976202d1a6"
     },
     "codex-rs/maichat-agent/src/live.rs": {
       "bytes": 10243,
       "sha256": "ef4718a0f880ca21ec1db10f853e2b83e23ca58429889a2d9a67c492e19ba7dd"
     },
     "codex-rs/maichat-agent/src/native.rs": {
-      "bytes": 58884,
-      "sha256": "8fa68494d0ab47cb5fceffd6838745fdab8f834c19df3922e721e8e6bf53fc0c"
+      "bytes": 61192,
+      "sha256": "10cda86843c62ac3dc388abffe3710246210d9806676e566c20c7e032abcd5e1"
     },
     "codex-rs/maichat-agent/src/native_credentials.rs": {
       "bytes": 4941,

@@ -433,28 +433,7 @@ impl MaichatAgentCommands {
         cursor: Option<String>,
         limit: usize,
     ) -> anyhow::Result<history::HistoryPage> {
-        use codex_thread_store::{ItemSortKey, ListItemsParams, ListItemsPosition, SortDirection};
-        anyhow::ensure!(
-            (1..=150).contains(&limit),
-            "History limit must be between 1 and 150"
-        );
-        let page = self
-            .manager
-            .thread_store()
-            .list_items(ListItemsParams {
-                item_ids: None,
-                thread_id: self.thread_id,
-                turn_id: None,
-                include_archived: false,
-                position: cursor.map(ListItemsPosition::Cursor),
-                page_size: limit,
-                sort_direction: SortDirection::Desc,
-                sort_key: ItemSortKey::CreatedAtOrdinal,
-                after_updated_at_ordinal: None,
-                before_updated_at_ordinal: None,
-            })
-            .await?;
-        history::project(page)
+        read_page(&self.manager, self.thread_id, cursor, limit).await
     }
 
     /// Explicit UI expansion only. Uses the same authoritative store and worker;
@@ -528,5 +507,64 @@ impl MaichatAgentEvents {
     /// owned values to their UI thread through their ordinary bounded queue.
     pub async fn next_event(&mut self) -> CodexResult<Event> {
         self.thread.next_event().await
+    }
+}
+
+// Both open conversations and passive same-account history reads use the
+// original store and opaque cursor. Reading a closed thread must not start it.
+async fn read_page(
+    manager: &ThreadManager,
+    thread_id: ThreadId,
+    cursor: Option<String>,
+    limit: usize,
+) -> anyhow::Result<history::HistoryPage> {
+    use codex_thread_store::{ItemSortKey, ListItemsParams, ListItemsPosition, SortDirection};
+    anyhow::ensure!(
+        (1..=150).contains(&limit),
+        "History limit must be between 1 and 150"
+    );
+    let page = manager
+        .thread_store()
+        .list_items(ListItemsParams {
+            item_ids: None,
+            thread_id,
+            turn_id: None,
+            include_archived: false,
+            position: cursor.map(ListItemsPosition::Cursor),
+            page_size: limit,
+            sort_direction: SortDirection::Desc,
+            sort_key: ItemSortKey::CreatedAtOrdinal,
+            after_updated_at_ordinal: None,
+            before_updated_at_ordinal: None,
+        })
+        .await?;
+    history::project(page)
+}
+
+impl MaichatEngine {
+    async fn sync_history(
+        &self,
+        thread: &str,
+        cursor: Option<String>,
+        limit: usize,
+    ) -> anyhow::Result<history::HistoryPage> {
+        let thread_id = ThreadId::from_string(thread)?;
+        let owner = self
+            .manager
+            .thread_store()
+            .read_thread(codex_thread_store::ReadThreadParams {
+                thread_id,
+                include_archived: false,
+                include_history: false,
+            })
+            .await?;
+        anyhow::ensure!(
+            owner.parent_thread_id.is_none()
+                && owner.model_provider == "maichat"
+                && owner.source
+                    == codex_protocol::protocol::SessionSource::Custom("maichat".to_owned()),
+            "not a host root"
+        );
+        read_page(&self.manager, thread_id, cursor, limit).await
     }
 }
