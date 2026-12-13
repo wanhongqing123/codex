@@ -77,11 +77,22 @@ enum Command {
     Start {
         request_id: String,
         model_route: Option<String>,
+        workspace: Option<PathBuf>,
+    },
+    ManageSession {
+        request_id: String,
+        thread_id: String,
+        action: String,
+        value: Option<String>,
     },
     Send {
         request_id: String,
         thread_id: String,
         text: String,
+        #[serde(default)]
+        images: Vec<PathBuf>,
+        #[serde(default)]
+        idle_only: bool,
         expected_turn_id: Option<String>,
     },
     SyncHistory {
@@ -668,13 +679,23 @@ async fn run(
             Command::Start {
                 request_id,
                 model_route,
+                workspace,
             } => {
                 let selected = model_route.as_deref().unwrap_or(&default_route);
                 let Some(route) = routes.get(selected) else {
                     callback.send("error", &request_id, "", "unknown_model_route");
                     continue;
                 };
-                let mut start = StartThreadOptions::new(route.config.clone());
+                let mut config = route.config.clone();
+                if let Some(path) = workspace {
+                    let Ok(cwd) = crate::workspace::directory(&path) else {
+                        callback.send("error", &request_id, "", "invalid_workspace");
+                        continue;
+                    };
+                    config.workspace_roots = vec![cwd.clone()];
+                    config.cwd = cwd;
+                }
+                let mut start = StartThreadOptions::new(config);
                 start.history_mode = Some(codex_protocol::protocol::ThreadHistoryMode::Paginated);
                 start.dynamic_tools = crate::host_tools::specs(&definitions);
                 let result = if credentials.is_routed() {
@@ -703,18 +724,100 @@ async fn run(
                     _ => callback.send("error", &request_id, "", "session_start_failed"),
                 }
             }
+            Command::ManageSession {
+                request_id,
+                thread_id,
+                action,
+                value,
+            } => {
+                let Some(session) = sessions.get(&thread_id) else {
+                    callback.send("error", &request_id, &thread_id, "unknown_thread");
+                    continue;
+                };
+                let commands = session.commands.clone();
+                if action == "delete" {
+                    // Release the only writer before asking Core to check references
+                    // and delete this thread. Never remove workspace files.
+                    if commands.thread.has_active_turn().await || commands.shutdown().await.is_err()
+                    {
+                        callback.send("error", &request_id, &thread_id, "thread_busy");
+                        continue;
+                    }
+                    if let Some(mut retired) = sessions.remove(&thread_id) {
+                        retired.pump.0.abort();
+                        let _ = (&mut retired.pump.0).await;
+                    }
+                    let id = commands.thread_id();
+                    drop(commands);
+                    match engine
+                        .manager
+                        .thread_store()
+                        .delete_thread(codex_thread_store::DeleteThreadParams { thread_id: id })
+                        .await
+                    {
+                        Ok(())
+                        | Err(codex_thread_store::ThreadStoreError::ThreadNotFound { .. }) => {
+                            callback.send("session_deleted", &request_id, &thread_id, ())
+                        }
+                        Err(_) => callback.send(
+                            "error",
+                            &request_id,
+                            &thread_id,
+                            "delete_failed_after_close",
+                        ),
+                    }
+                    continue;
+                }
+                match commands.manage_session(&action, value.as_deref()).await {
+                    Ok(cwd) => callback.send(
+                        "session_settings",
+                        &request_id,
+                        &thread_id,
+                        serde_json::json!({"workspace":cwd}),
+                    ),
+                    Err(_) => callback.send(
+                        "error",
+                        &request_id,
+                        &thread_id,
+                        "session_settings_rejected",
+                    ),
+                }
+            }
             Command::Send {
                 request_id,
                 thread_id,
                 text,
+                images,
+                idle_only,
                 expected_turn_id,
             } => {
                 if let Some(session) = sessions.get(&thread_id) {
+                    if idle_only && session.commands.thread.has_active_turn().await {
+                        callback.send("error", &request_id, &thread_id, "thread_busy");
+                        continue;
+                    }
+                    let mut content = vec![UserInput::Text {
+                        text,
+                        text_elements: Vec::new(),
+                    }];
+                    if !images.is_empty() {
+                        let current = session.commands.thread.configured_snapshot().await;
+                        if images.len() > 10
+                            || images.iter().any(|path| {
+                                !crate::workspace::owned_image(current.cwd().as_path(), path)
+                            })
+                        {
+                            callback.send("error", &request_id, &thread_id, "invalid_image");
+                            continue;
+                        }
+                        content.extend(
+                            images
+                                .into_iter()
+                                .map(|path| UserInput::LocalImage { path, detail: None }),
+                        );
+                    }
                     let request = TurnInputRequest::new(TurnInput::UserInput {
-                        content: vec![UserInput::Text {
-                            text,
-                            text_elements: Vec::new(),
-                        }],
+                        content,
                         client_id: Some(request_id.clone()),
                     });
                     if let Some(expected) = expected_turn_id {
@@ -1232,7 +1335,7 @@ pub extern "C" fn maichat_codex_abi_version() -> u32 {
 /// Optional ABI3 feature query. Older ABI3 libraries expose only text/interrupt.
 #[unsafe(no_mangle)]
 pub extern "C" fn maichat_codex_capabilities() -> u64 {
-    1 | 2 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512 | 1024 // Includes passive root history and turn checks.
+    1 | 2 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512 | 1024 | 2048 // Includes host session management.
 }
 
 pub(crate) fn during_callback<R>(work: impl FnOnce() -> R) -> R {
@@ -1256,6 +1359,7 @@ fn valid_request(command: &Command) -> bool {
         | Command::Interrupt { request_id, .. }
         | Command::Close { request_id, .. }
         | Command::History { request_id, .. }
+        | Command::ManageSession { request_id, .. }
         | Command::SyncHistory { request_id, .. }
         | Command::ToolField { request_id, .. }
         | Command::PermissionPolicy { request_id, .. }

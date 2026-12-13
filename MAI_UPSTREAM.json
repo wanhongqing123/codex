@@ -17,7 +17,8 @@
     "Use existing rustix FileType normalization for no-follow Unix metadata/removal, preserving link rejection across Android ARM32 libc mode-width differences",
     "Retain an exact 10-word PagableArcInner footprint assertion for Android ARM32; keep existing 64-bit and other 32-bit assertions and paging behavior unchanged",
     "ABI3 per-thread permission settings use original Core settings, clear cached tool approvals on changes and preserve one-use host tool decisions",
-    "ABI3 passive history reads for same-account desktop roots and expected-turn steering and interrupt checks"
+    "ABI3 passive history reads for same-account desktop roots and expected-turn steering and interrupt checks",
+    "Host-owned root lifecycle, workspace settings and resume, checked workspace image references and idle-only scheduled input"
   ],
   "removedLockPackages": 309,
   "removedUnusedPatches": [
@@ -18322,8 +18323,8 @@
       "sha256": "315161f6d3ff2c70854c8fbe82fbdc8d2bde67c3f9231cc7a236130d6fe9e4ad"
     },
     "codex-rs/maichat-agent/include/maichat_codex_agent.h": {
-      "bytes": 8271,
-      "sha256": "9e64efa8506460f077737cd3173af5712dff2a2223f797473ccbb2e483b4bf42"
+      "bytes": 8455,
+      "sha256": "fcba04120e982a70678f11f996aa6237efda48f000f14d6caa99e30977b6b88c"
     },
     "codex-rs/maichat-agent/src/approvals.rs": {
       "bytes": 10359,
@@ -18346,16 +18347,16 @@
       "sha256": "d4093535040ca89b1298ba879c2af22c42eb4d265ed2b6c3c4bbab78a81a8c84"
     },
     "codex-rs/maichat-agent/src/lib.rs": {
-      "bytes": 21587,
-      "sha256": "5590466e20b6dfbdb995b9798bb6a00d194bc1873a6da954e77c01976202d1a6"
+      "bytes": 22040,
+      "sha256": "601abab5825931e9aace3670d808d0b8dad2de138dbb25db5b7ded3ec3bae6ed"
     },
     "codex-rs/maichat-agent/src/live.rs": {
       "bytes": 10243,
       "sha256": "ef4718a0f880ca21ec1db10f853e2b83e23ca58429889a2d9a67c492e19ba7dd"
     },
     "codex-rs/maichat-agent/src/native.rs": {
-      "bytes": 61192,
-      "sha256": "10cda86843c62ac3dc388abffe3710246210d9806676e566c20c7e032abcd5e1"
+      "bytes": 65679,
+      "sha256": "3b7d29c5fbff2c0e963142b6934ce59f37381a53efcc3208fb122dc016143b25"
     },
     "codex-rs/maichat-agent/src/native_credentials.rs": {
       "bytes": 4941,
@@ -25760,6 +25761,10 @@
     "codex-rs/maichat-agent/src/policy.rs": {
       "bytes": 2614,
       "sha256": "6d28f798ed862f693c1cb8178e694632acb0bff032f90fcc2e3bd849c3d74567"
+    },
+    "codex-rs/maichat-agent/src/workspace.rs": {
+      "bytes": 3872,
+      "sha256": "c157bd4af56d7158c54b3aa83db03fdb775a696bfe8da4592b86879902f1510a"
     }
   },
   "symlinks": {

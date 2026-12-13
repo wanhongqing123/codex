@@ -22,7 +22,8 @@ uint32_t maichat_codex_abi_version(void);
  * bit6 current-turn display snapshot, bit7 routed model configuration,
  * bit8 live host dynamic tools, bit9 native permission policy,
  * bit10 sync_history for stored host roots and optional expected_turn_id
- * on send (steer only) and interrupt.
+ * on send (steer only) and interrupt. Bit11 supports manage_session,
+ * start(workspace?), and send(images?,idle_only?).
  * Unknown bits must be ignored.
  * Missing export on an older library means only bits0/1 are available. */
 uint64_t maichat_codex_capabilities(void);
@@ -73,6 +74,7 @@ int32_t maichat_codex_engine_create_routed(const uint8_t* json, size_t length,
 /* Commands: start(request_id,model_route?), send(request_id,thread_id,text),
  * interrupt(request_id,thread_id), close(request_id,thread_id),
  * history(request_id,thread_id,cursor|null,limit1..150),
+ * manage_session(request_id,thread_id,action:workspace|persist|rename|set_workspace|delete,value?),
  * sync_history(request_id,thread_id,cursor|null,limit1..150) without resume,
  * catalog(request_id,cursor|null), resume(request_id,thread_id,model_route?),
  * permission_policy(request_id,thread_id),

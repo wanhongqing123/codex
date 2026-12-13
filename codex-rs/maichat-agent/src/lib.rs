@@ -16,6 +16,7 @@ mod native_credentials;
 mod policy;
 mod questions;
 pub mod tools;
+mod workspace;
 
 use std::sync::Arc;
 
@@ -204,6 +205,13 @@ impl MaichatEngine {
         );
         // The original store owns an explicit per-thread selection. Reusing
         // the host's new-thread default would lose a previously accepted effort.
+        // A resumed thread retains its own working directory. Never run
+        // scheduled work in another directory if the original was removed.
+        if !metadata.cwd.as_os_str().is_empty() && metadata.cwd != config.cwd.as_path() {
+            let cwd = workspace::directory(&metadata.cwd)?;
+            config.workspace_roots = vec![cwd.clone()];
+            config.cwd = cwd;
+        }
         if let Some(effort) = metadata.reasoning_effort {
             config.model_reasoning_effort = Some(effort);
         }
@@ -373,6 +381,7 @@ impl MaichatAgentCommands {
         // Report a coherent current snapshot on a warm reopen, including
         // permission changes made since the original SessionConfigured event.
         let current = self.thread.configured_snapshot().await;
+        value.cwd = current.cwd().clone();
         value.model = current.model;
         value.reasoning_effort = current.reasoning_effort;
         value.approval_policy = current.approval_policy;
