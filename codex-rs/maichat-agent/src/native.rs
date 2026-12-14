@@ -440,36 +440,21 @@ fn install_session(
                 sink.send("core_event", "", &owner, &event);
             }
             drop(display);
-            // Publish the original tool row before attaching its live approval.
-            // The host can then compose controls into that row, instead of
-            // manufacturing a separate fallback panel while the row is queued.
-            if let codex_protocol::protocol::EventMsg::ItemStarted(ref started) = event.msg {
-                if let codex_protocol::items::TurnItem::DynamicToolCall(ref item) = started.item {
-                    if let Some(bound) = host_calls
-                        .bind(&prompt_commands, &started.turn_id, item, &definitions)
-                        .await
-                    {
-                        if bound.requires_approval {
-                            publish_host_approval(&sink, "", &owner, &bound.request);
-                        } else {
-                            sink.send("host_tool_request", "", &owner, &bound.request);
-                        }
-                        let registry = Arc::clone(&host_calls);
-                        let target = Arc::clone(&sink);
-                        let thread = owner.clone();
-                        watchers.push(JoinHandleGuard(tokio::spawn(async move {
-                            let crate::host_tools::Bound { request, reply, mut response, .. } = bound;
-                            tokio::select! {
-                                _ = crate::host_tools::wait_closed(&reply) => (),
-                                result = &mut response => {
-                                    if let Ok(result) = result { crate::host_tools::send_reply(&reply, result); }
-                                }
-                            }
-                            registry.remove(&request.id).await;
-                            target.send("approval_closed", "", &thread, &request.id);
-                            target.send("host_tool_closed", "", &thread, &request.id);
-                        })));
-                    }
+            // Only the live event pump can publish a host request. Snapshots
+            // and history reads never recreate a grant or an executable call.
+            for id in host_calls.retire(&event.msg).await {
+                close_host_call(&sink, &owner, &id);
+            }
+            if let codex_protocol::protocol::EventMsg::ItemStarted(ref started) = event.msg
+                && let codex_protocol::items::TurnItem::DynamicToolCall(ref item) = started.item
+                && let Some(request) = host_calls
+                    .bind(&prompt_commands, &started.turn_id, item, &definitions)
+                    .await
+            {
+                if !request.requires_approval {
+                    sink.send("host_tool_request", "", &owner, request);
+                } else {
+                    publish_host_approval(&sink, "", &owner, &request);
                 }
             }
         }
@@ -486,6 +471,18 @@ fn install_session(
             live,
         },
     );
+}
+
+fn close_host_call(callback: &Callback, thread: &str, id: &str) {
+    callback.send("approval_closed", "", thread, id);
+    callback.send("host_tool_closed", "", thread, id);
+}
+
+async fn cancel_host_calls(callback: &Callback, session: &Session) {
+    let thread = session.commands.thread_id().to_string();
+    for id in session.host_tools.cancel_all(&session.commands).await {
+        close_host_call(callback, &thread, &id);
+    }
 }
 
 fn publish_host_approval(
@@ -662,7 +659,7 @@ async fn run(
     while let Some(command) = receiver.recv().await {
         if instance.closing.load(Ordering::Acquire) || matches!(command, Command::Shutdown) {
             for session in sessions.values() {
-                session.host_tools.cancel_all().await;
+                cancel_host_calls(&callback, session).await;
             }
             if engine.shutdown_all(Duration::from_secs(5)).await {
                 for session in sessions.values() {
@@ -950,7 +947,7 @@ async fn run(
                             continue;
                         }
                     }
-                    session.host_tools.cancel_all().await;
+                    cancel_host_calls(&callback, session).await;
                     match session.commands.interrupt().await {
                         Ok(id) => callback.send("accepted", &request_id, &thread_id, id),
                         Err(_) => {
@@ -1156,7 +1153,7 @@ async fn run(
             } => {
                 if let Some(session) = sessions.get(&thread_id) {
                     if approval_id.starts_with("host-tool-") {
-                        match session.host_tools.decide(&approval_id, &choice_key).await {
+                        match session.host_tools.decide(&session.commands, &approval_id, &choice_key).await {
                             Ok(request) => {
                                 callback.send("approval_closed", "", &thread_id, &approval_id);
                                 if let Some(request) = request {
@@ -1342,8 +1339,9 @@ async fn run(
                             content_items: vec![codex_protocol::dynamic_tools::DynamicToolCallOutputContentItem::InputText { text: output }],
                             success,
                         });
-                    match session.host_tools.complete(&tool_id, response).await {
+                    match session.host_tools.complete(&session.commands, &tool_id, response).await {
                         Ok(()) => {
+                            callback.send("host_tool_closed", "", &thread_id, &tool_id);
                             callback.send("host_tool_result_queued", &request_id, &thread_id, ())
                         }
                         Err(_) => callback.send(
@@ -1362,7 +1360,7 @@ async fn run(
                 thread_id,
             } => {
                 if let Some(session) = sessions.get(&thread_id) {
-                    session.host_tools.cancel_all().await;
+                    cancel_host_calls(&callback, session).await;
                     if session.commands.shutdown().await.is_ok() {
                         if let Some(mut session) = sessions.remove(&thread_id) {
                             session.pump.0.abort();

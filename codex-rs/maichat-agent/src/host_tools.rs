@@ -1,15 +1,16 @@
-//! Original Core dynamic-tool waiters, with one-use host identities. History
+//! Core owns the dynamic-tool waiter. Only active events create host tickets. History
 //! items cannot recreate execution or approval authority. No MCP transport.
 use crate::MaichatAgentCommands;
 use codex_protocol::dynamic_tools::{
     DynamicToolCallResult, DynamicToolFunctionSpec, DynamicToolSpec,
 };
 use codex_protocol::items::DynamicToolCallItem;
+use codex_protocol::items::TurnItem;
+use codex_protocol::protocol::{EventMsg, Op};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex as SyncMutex};
-use tokio::sync::{Mutex, oneshot};
+use tokio::sync::Mutex;
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
@@ -59,33 +60,42 @@ pub(crate) struct Request {
     pub tool: String,
     pub arguments: serde_json::Value,
     pub approval_granted: bool,
-}
-pub(crate) type LiveReply = Arc<SyncMutex<Option<codex_core::DynamicToolReply>>>;
-
-fn reply_open(reply: &LiveReply) -> bool {
-    reply
-        .lock()
-        .ok()
-        .is_some_and(|r| r.as_ref().is_some_and(|r| !r.is_closed()))
+    // An unprotected read never carries a write grant across the ABI.
+    #[serde(skip)]
+    pub requires_approval: bool,
 }
 
-struct Pending {
-    request: Request,
-    approved: bool,
-    requires_approval: bool,
-    response: oneshot::Sender<DynamicToolCallResult>,
-    reply: LiveReply,
+#[derive(Default)]
+struct State {
+    // The key is host-generated and never supplied by the model. Provider
+    // call IDs alone are not unique across turns.
+    entries: HashMap<String, Request>,
+    interrupted: Option<String>,
 }
+
 #[derive(Default)]
 pub(crate) struct HostTools {
-    entries: Mutex<HashMap<String, Pending>>,
+    state: Mutex<State>,
 }
-pub(crate) struct Bound {
-    pub request: Request,
-    pub requires_approval: bool,
-    pub reply: LiveReply,
-    pub response: oneshot::Receiver<DynamicToolCallResult>,
+
+async fn respond(
+    commands: &MaichatAgentCommands,
+    turn: &str,
+    id: String,
+    response: DynamicToolCallResult,
+) -> anyhow::Result<()> {
+    // Submit to the same native control queue as Stop and Send. Never spawn
+    // a detached reply task that can outlive this turn or the host owner.
+    anyhow::ensure!(
+        commands.thread.current_turn_id().await.as_deref() == Some(turn),
+        "Host call belongs to a finished turn"
+    );
+    commands
+        .submit(Op::DynamicToolResult { id, response })
+        .await?;
+    Ok(())
 }
+
 impl HostTools {
     pub async fn bind(
         &self,
@@ -93,17 +103,19 @@ impl HostTools {
         turn: &str,
         item: &DynamicToolCallItem,
         definitions: &[Definition],
-    ) -> Option<Bound> {
+    ) -> Option<Request> {
         if item.namespace.is_some() {
             return None;
         }
-        let definition = definitions.iter().find(|d| d.name == item.tool)?;
-        let mut entries = self.entries.lock().await;
-        let reply = commands.claim_dynamic_tool_reply(turn, &item.id).await?;
-        if reply.is_closed() {
+        let definition = definitions.iter().find(|d| d.name == item.tool);
+        let mut state = self.state.lock().await;
+        if state.interrupted.as_deref() == Some(turn)
+            || commands.thread.current_turn_id().await.as_deref() != Some(turn)
+        {
             return None;
         }
-        if entries.len() >= 64
+        if definition.is_none()
+            || state.entries.len() >= 64
             || item.id.is_empty()
             || item.id.len() > 512
             || turn.is_empty()
@@ -111,12 +123,19 @@ impl HostTools {
             || !item.arguments.is_object()
             || serde_json::to_vec(&item.arguments).ok()?.len() > 65536
         {
-            let _ = reply.send(DynamicToolCallResult::Error {
-                error_message: "Host tool call exceeds the admission budget".into(),
-            });
+            drop(state);
+            let _ = respond(
+                commands,
+                turn,
+                item.id.clone(),
+                DynamicToolCallResult::Error {
+                    error_message: "Host tool is unavailable or exceeds its admission budget"
+                        .into(),
+                },
+            )
+            .await;
             return None;
         }
-        let reply = Arc::new(SyncMutex::new(Some(reply)));
         let nonce = NEXT
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .ok()?;
@@ -127,99 +146,108 @@ impl HostTools {
             tool: item.tool.clone(),
             arguments: item.arguments.clone(),
             approval_granted: false,
+            requires_approval: definition?.requires_approval,
         };
-        let (sender, response) = oneshot::channel();
-        entries.insert(
-            request.id.clone(),
-            Pending {
-                request: request.clone(),
-                approved: !definition.requires_approval,
-                requires_approval: definition.requires_approval,
-                response: sender,
-                reply: Arc::clone(&reply),
-            },
-        );
-        Some(Bound {
-            request,
-            requires_approval: definition.requires_approval,
-            reply,
-            response,
-        })
+        state.entries.insert(request.id.clone(), request.clone());
+        Some(request)
     }
+
     pub async fn publish_pending(&self, mut publish: impl FnMut(&Request)) {
-        for entry in self.entries.lock().await.values() {
-            if entry.requires_approval && !entry.approved && reply_open(&entry.reply) {
-                publish(&entry.request);
+        for request in self.state.lock().await.entries.values() {
+            if request.requires_approval && !request.approval_granted {
+                publish(request);
             }
         }
     }
-    pub async fn decide(&self, id: &str, choice: &str) -> anyhow::Result<Option<Request>> {
-        let mut entries = self.entries.lock().await;
-        let entry = entries
+
+    pub async fn decide(
+        &self,
+        commands: &MaichatAgentCommands,
+        id: &str,
+        choice: &str,
+    ) -> anyhow::Result<Option<Request>> {
+        let mut state = self.state.lock().await;
+        let request = state
+            .entries
             .get_mut(id)
             .ok_or_else(|| anyhow::anyhow!("Host approval is no longer live"))?;
         anyhow::ensure!(
-            entry.requires_approval
-                && !entry.approved
-                && !entry.response.is_closed()
-                && reply_open(&entry.reply),
+            request.requires_approval && !request.approval_granted
+                && commands.thread.current_turn_id().await.as_ref() == Some(&request.turn_id),
             "Host approval is no longer live"
         );
         match choice {
             "allow" => {
-                entry.approved = true;
-                entry.request.approval_granted = true;
-                Ok(Some(entry.request.clone()))
+                request.approval_granted = true;
+                Ok(Some(request.clone()))
             }
             "deny" => {
-                let entry = entries.remove(id).expect("checked under lock");
-                let _ = entry.response.send(DynamicToolCallResult::Error {
-                    error_message: "The user denied this tool call. Do not repeat the same action."
-                        .into(),
-                });
+                let request = state.entries.remove(id).expect("checked under lock");
+                drop(state);
+                respond(
+                    commands,
+                    &request.turn_id,
+                    request.call_id,
+                    DynamicToolCallResult::Error {
+                        error_message:
+                            "The user denied this tool call. Do not repeat the same action.".into(),
+                    },
+                )
+                .await?;
                 Ok(None)
             }
             _ => anyhow::bail!("Unknown host approval choice"),
         }
     }
-    pub async fn complete(&self, id: &str, result: DynamicToolCallResult) -> anyhow::Result<()> {
-        let mut entries = self.entries.lock().await;
-        let entry = entries
-            .get(id)
-            .ok_or_else(|| anyhow::anyhow!("Host tool is no longer live"))?;
-        anyhow::ensure!(
-            entry.approved && !entry.response.is_closed() && reply_open(&entry.reply),
-            "Host tool has not been approved or was canceled"
-        );
-        let entry = entries.remove(id).expect("checked under lock");
-        entry
-            .response
-            .send(result)
-            .map_err(|_| anyhow::anyhow!("Host tool was canceled"))
-    }
-    pub async fn remove(&self, id: &str) {
-        self.entries.lock().await.remove(id);
-    }
-    pub async fn cancel_all(&self) {
-        self.entries.lock().await.clear();
-    }
-}
 
-pub(crate) async fn wait_closed(reply: &LiveReply) {
-    let closed = reply.lock().ok().and_then(|reply| {
-        reply
-            .as_ref()
-            .filter(|reply| !reply.is_closed())
-            .map(|reply| reply.closed())
-    });
-    if let Some(closed) = closed {
-        closed.await;
+    pub async fn complete(
+        &self,
+        commands: &MaichatAgentCommands,
+        id: &str,
+        result: DynamicToolCallResult,
+    ) -> anyhow::Result<()> {
+        let mut state = self.state.lock().await;
+        anyhow::ensure!(
+            state
+                .entries
+                .get(id)
+                .is_some_and(|entry| !entry.requires_approval || entry.approval_granted),
+            "Host tool is no longer live or was not approved"
+        );
+        let request = state.entries.remove(id).expect("checked under lock");
+        drop(state);
+        respond(commands, &request.turn_id, request.call_id, result).await
     }
-}
-pub(crate) fn send_reply(reply: &LiveReply, result: DynamicToolCallResult) {
-    if let Ok(mut reply) = reply.lock() {
-        if let Some(reply) = reply.take() {
-            let _ = reply.send(result);
-        }
+
+    // Core publishes ItemCompleted even when an individual call is canceled
+    // without stopping the turn. Retire outstanding work on terminal events too.
+    pub async fn retire(&self, event: &EventMsg) -> Vec<String> {
+        let (turn, call) = match event {
+            EventMsg::ItemCompleted(e) => match &e.item {
+                TurnItem::DynamicToolCall(item) => (Some(&e.turn_id), Some(&item.id)),
+                _ => return vec![],
+            },
+            EventMsg::TurnComplete(e) => (Some(&e.turn_id), None),
+            EventMsg::TurnAborted(e) => (e.turn_id.as_ref(), None),
+            EventMsg::ShutdownComplete => (None, None),
+            _ => return vec![],
+        };
+        let mut state = self.state.lock().await;
+        let mut ids = Vec::new();
+        state.entries.retain(|id, entry| {
+            let remove = turn.is_none_or(|t| *t == entry.turn_id)
+                && call.is_none_or(|c| *c == entry.call_id);
+            if remove {
+                ids.push(id.clone());
+            }
+            !remove
+        });
+        ids
+    }
+
+    pub async fn cancel_all(&self, commands: &MaichatAgentCommands) -> Vec<String> {
+        let mut state = self.state.lock().await;
+        state.interrupted = commands.thread.current_turn_id().await;
+        state.entries.drain().map(|(id, _)| id).collect()
     }
 }

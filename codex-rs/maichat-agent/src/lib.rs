@@ -327,14 +327,6 @@ impl MaichatAgent {
 }
 
 impl MaichatAgentCommands {
-    pub(crate) async fn claim_dynamic_tool_reply(
-        &self,
-        turn_id: &str,
-        call_id: &str,
-    ) -> Option<codex_core::DynamicToolReply> {
-        self.thread.claim_dynamic_tool_reply(turn_id, call_id).await
-    }
-
     pub async fn replace_dynamic_tools(
         &self,
         tools: Vec<codex_protocol::dynamic_tools::DynamicToolSpec>,

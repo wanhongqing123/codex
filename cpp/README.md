@@ -44,7 +44,11 @@ one-use native IDs and a host-only `approval_granted` marker. Protected calls
 are published only after their live approval is consumed. The host validates
 the marker, account owner, cancellation and its own selected-tool directory
 before entering its ordinary tool implementation. `complete_host_tool` consumes
-the original waiter; neither model call IDs nor history recreate that authority.
+a one-use host request, verifies the original active turn, then submits the
+public `Op::DynamicToolResult`. Core owns its original waiter. Completion,
+cancellation and turn-end events retire the host request. A model call ID or
+history item alone cannot recreate that authority. New tools are supplied as
+host definitions and callbacks without modifying Core or this adapter.
 Its bounded result envelope may use 512 KiB via `DispatchKind::ToolResult`;
 ordinary commands retain the 64 KiB bound. Retry only status2/busy result
 submission, with the same envelope; never repeat execution to retry a result.
