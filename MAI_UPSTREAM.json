@@ -18,7 +18,8 @@
     "Retain an exact 10-word PagableArcInner footprint assertion for Android ARM32; keep existing 64-bit and other 32-bit assertions and paging behavior unchanged",
     "ABI3 per-thread permission settings use original Core settings, clear cached tool approvals on changes and preserve one-use host tool decisions",
     "ABI3 passive history reads for same-account desktop roots and expected-turn steering and interrupt checks",
-    "Host-owned root lifecycle, workspace settings and resume, checked workspace image references and idle-only scheduled input"
+    "Host-owned root lifecycle, workspace settings and resume, checked workspace image references and idle-only scheduled input",
+    "Clear a confirmed idle root with the native paginated revert before its first turn, preserving the logical thread and workspace"
   ],
   "removedLockPackages": 309,
   "removedUnusedPatches": [

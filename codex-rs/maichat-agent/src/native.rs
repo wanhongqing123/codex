@@ -735,6 +735,60 @@ async fn run(
                     continue;
                 };
                 let commands = session.commands.clone();
+                if action == "clear" {
+                    // Keep the logical root, settings and workspace. Never translate
+                    // a clear into thread deletion, even on an unsupported store.
+                    use codex_thread_store::{ListTurnsParams, RevertThreadParams, SortDirection, StoredTurnItemsView};
+                    let id = commands.thread_id();
+                    if commands.thread.has_active_turn().await
+                        || commands.thread.configured_snapshot().await.parent_thread_id.is_some()
+                    {
+                        callback.send("error", &request_id, &thread_id, "thread_busy");
+                        continue;
+                    }
+                    if commands.thread.flush_rollout().await.is_err() {
+                        callback.send("error", &request_id, &thread_id, "clear_failed");
+                        continue;
+                    }
+                    let store = engine.manager.thread_store();
+                    let Ok(page) = store.list_turns(ListTurnsParams {
+                        thread_id: id,
+                        include_archived: false,
+                        cursor: None,
+                        page_size: 1,
+                        sort_direction: SortDirection::Asc,
+                        items_view: StoredTurnItemsView::NotLoaded,
+                    }).await else {
+                        callback.send("error", &request_id, &thread_id, "clear_failed");
+                        continue;
+                    };
+                    let Some(first) = page.turns.into_iter().next() else {
+                        callback.send("session_cleared", &request_id, &thread_id, ());
+                        continue;
+                    };
+                    // The command queue serializes admission. Revert requires an
+                    // unloaded writer and atomically swaps the store's rollout.
+                    if commands.thread.has_active_turn().await || commands.shutdown().await.is_err() {
+                        callback.send("error", &request_id, &thread_id, "thread_busy");
+                        continue;
+                    }
+                    if let Some(mut retired) = sessions.remove(&thread_id) {
+                        retired.pump.0.abort();
+                        let _ = (&mut retired.pump.0).await;
+                    }
+                    drop(commands);
+                    let result = store.revert_thread(RevertThreadParams {
+                        thread_id: id,
+                        before_turn_id: first.turn_id,
+                        multi_agent_version: None,
+                    }).await;
+                    if result.is_ok() {
+                        callback.send("session_cleared", &request_id, &thread_id, ());
+                    } else {
+                        callback.send("error", &request_id, &thread_id, "clear_failed_after_close");
+                    }
+                    continue;
+                }
                 if action == "delete" {
                     // Release the only writer before asking Core to check references
                     // and delete this thread. Never remove workspace files.
