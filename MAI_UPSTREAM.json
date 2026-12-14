@@ -19,7 +19,8 @@
     "ABI3 per-thread permission settings use original Core settings, clear cached tool approvals on changes and preserve one-use host tool decisions",
     "ABI3 passive history reads for same-account desktop roots and expected-turn steering and interrupt checks",
     "Host-owned root lifecycle, workspace settings and resume, checked workspace image references and idle-only scheduled input",
-    "Clear a confirmed idle root with the native paginated revert before its first turn, preserving the logical thread and workspace"
+    "Clear a confirmed idle root with the native paginated revert before its first turn, preserving the logical thread and workspace",
+    "Apply MaiChat Creator identity in the embedded model configuration and catalog while retaining upstream working rules"
   ],
   "removedLockPackages": 309,
   "removedUnusedPatches": [

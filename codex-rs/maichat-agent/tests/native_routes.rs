@@ -89,9 +89,9 @@ fn native_routes_keep_credentials_and_reject_cross_provider_mutation() -> anyhow
     let listener = TcpListener::bind("127.0.0.1:0")?;
     listener.set_nonblocking(true)?;
     let addr = listener.local_addr()?;
-    let server = std::thread::spawn(move || -> anyhow::Result<Vec<String>> {
+    let server = std::thread::spawn(move || -> anyhow::Result<Vec<(String, bool)>> {
         let mut observed = Vec::new();
-        for round in 0..4 {
+        for round in 0..5 {
             let deadline = std::time::Instant::now() + Duration::from_secs(20);
             let mut stream = loop {
                 match listener.accept() {
@@ -106,6 +106,8 @@ fn native_routes_keep_credentials_and_reject_cross_provider_mutation() -> anyhow
                     Err(e) => return Err(e.into()),
                 }
             };
+            // Accepted sockets can inherit the nonblocking listener on macOS.
+            stream.set_nonblocking(false)?;
             stream.set_read_timeout(Some(Duration::from_secs(5)))?;
             let mut bytes = Vec::new();
             let mut buf = [0u8; 8192];
@@ -149,13 +151,29 @@ fn native_routes_keep_credentials_and_reject_cross_provider_mutation() -> anyhow
                 bytes.extend_from_slice(&buf[..n]);
             }
             let body: Value = serde_json::from_slice(&bytes[split..split + length])?;
-            let expected = if provider == "A" {
+            // Inspect the delivered instructions, never an assistant's reply
+            // or a user's text that happens to discuss a different product.
+            let mut instructions = body["instructions"].as_str().unwrap_or_default().to_owned();
+            for item in body["input"].as_array().into_iter().flatten() {
+                if matches!(item["role"].as_str(), Some("developer" | "system")) {
+                    for content in item["content"].as_array().into_iter().flatten() {
+                        instructions.push_str(content["text"].as_str().unwrap_or_default());
+                    }
+                }
+            }
+            let branded = instructions.contains("MaiChat AI assistant") &&
+                instructions.matches("<maichat_surface>").count() == 1 &&
+                !instructions.contains("running in the Codex CLI") &&
+                instructions.contains("AGENTS.md");
+            let expected = if round == 0 {
+                "owned-A"
+            } else if provider == "A" {
                 "owned-A2"
             } else {
                 "owned-B"
             };
             anyhow::ensure!(body["model"] == expected, "Wrong selected model");
-            if provider == "A" {
+            if expected == "owned-A2" {
                 anyhow::ensure!(
                     body["reasoning"]["effort"] == "low",
                     "Wrong accepted effort"
@@ -178,7 +196,7 @@ fn native_routes_keep_credentials_and_reject_cross_provider_mutation() -> anyhow
                 sse
             )?;
             stream.flush()?;
-            observed.push(expected.to_owned());
+            observed.push((expected.to_owned(), branded));
         }
         Ok(observed)
     });
@@ -236,6 +254,16 @@ fn native_routes_keep_credentials_and_reject_cross_provider_mutation() -> anyhow
     send(json!({"command":"start","request_id":"start-A"}));
     let started = wait(&rx, "session_started", "start-A")?;
     let first = started["thread_id"].as_str().unwrap().to_owned();
+    // The following model switch must also change a populated thread.
+    send(json!({"command":"send","request_id":"identity","thread_id":first,"text":"Who are you?"}));
+    loop {
+        let event = rx.recv_timeout(Duration::from_secs(20))?;
+        anyhow::ensure!(event["kind"] != "error", "Initial identity request failed");
+        if event["kind"] == "core_event" && event["payload"]["msg"]["type"] == "task_complete" {
+            assert!(event["payload"]["msg"]["error"].is_null());
+            break;
+        }
+    }
     send(json!({"command":"permission_policy","request_id":"initial","thread_id":first}));
     assert_eq!(
         wait(&rx, "permission_policy", "initial")?["payload"]["policy"],
@@ -343,7 +371,11 @@ fn native_routes_keep_credentials_and_reject_cross_provider_mutation() -> anyhow
         .join()
         .map_err(|_| anyhow::anyhow!("Owned HTTP worker panicked"))??;
     observed.sort();
-    assert_eq!(observed, vec!["owned-A2", "owned-A2", "owned-B", "owned-B"]);
+    assert_eq!(
+        observed,
+        ["owned-A", "owned-A2", "owned-A2", "owned-B", "owned-B"]
+            .map(|model| (model.to_owned(), true))
+    );
     let bindings = cleanup.context.as_ref().unwrap().bindings.lock().unwrap();
     assert!(
         bindings.iter().any(|s| s == "owned-provider-A")

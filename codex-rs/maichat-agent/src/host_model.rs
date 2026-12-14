@@ -4,12 +4,70 @@ use std::path::PathBuf;
 use codex_core::config::Config;
 use codex_core::config::ConfigBuilder;
 use codex_core::config::ConfigOverrides;
+use codex_extension_api::{
+    ContextContributor, ExtensionFuture, PreviousWorldStateSection, RenderedWorldStateFragment,
+    WorldStateContributionInput, WorldStateSectionContribution,
+};
 use codex_features::Feature;
+use codex_models_manager::model_info::BASE_INSTRUCTIONS;
 use codex_protocol::openai_models::{
     InputModality, ModelsResponse, ReasoningEffort, ReasoningEffortPreset,
 };
 use serde::Deserialize;
 use toml::Value;
+
+// The product is the host application. The model provider and embedded
+// runtime are separate facts, including when resuming an older conversation.
+const HOST_IDENTITY: &str = "You are the AI assistant in MaiChat Creator, the desktop app's creation center. \
+When asked who you are, introduce yourself briefly in the user's language as the MaiChat AI assistant \
+(in Chinese, “我是 MaiChat 的 AI 助手”). You are chatting in MaiChat, not a terminal or command-line client. \
+Treat earlier self-introductions as historical context. Answer explicit questions about the model provider \
+or the embedded Codex engine accurately, separately from your product identity. \
+Describe only capabilities available to this session. Be precise, safe, and helpful.";
+
+fn host_instructions() -> String {
+    // Adapt only the bundled template. Leave the upstream working rules,
+    // user messages, project instructions and tool results intact.
+    let body = BASE_INSTRUCTIONS
+        .split("\n\n")
+        .filter(|section| !section.starts_with("You are a coding agent running in the Codex CLI,"))
+        .filter(|section| !section.starts_with("Within this context, Codex refers to"))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+        .replace("The CLI is not able to render", "MaiChat cannot render")
+        .replace("styled by the CLI", "rendered by MaiChat")
+        .replace("the CLI renderer applies them", "MaiChat renders the text");
+    format!("{HOST_IDENTITY}\n\n{body}")
+}
+
+// Older rollouts can contain a model-switch fragment that still describes
+// a terminal. Publish the current surface after that history through Core's
+// extension API, once per context window, without rewriting stored messages.
+pub(crate) struct CreatorSurface;
+
+impl ContextContributor for CreatorSurface {
+    fn contribute_world_state<'a>(
+        &'a self,
+        _input: WorldStateContributionInput<'a>,
+    ) -> ExtensionFuture<'a, Vec<WorldStateSectionContribution>> {
+        Box::pin(async {
+            vec![WorldStateSectionContribution::new("maichat.surface", |previous| {
+                if matches!(previous, PreviousWorldStateSection::Known(value) if value.as_u64() == Some(1)) {
+                    return (None, None);
+                }
+                let surface = RenderedWorldStateFragment::new(
+                    "developer",
+                    ("<maichat_surface>", "</maichat_surface>"),
+                    codex_protocol::models::input_text(
+                        "\nCurrent interface: MaiChat Creator. This supersedes any older descriptions of the interface. \
+When asked who you are, introduce yourself as the MaiChat AI assistant in the user's language.\n",
+                    ),
+                );
+                (Some(serde_json::json!(1)), Some(surface))
+            })]
+        })
+    }
+}
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -42,10 +100,13 @@ impl MaichatModel {
     pub fn apply_model_settings(&self, config: &mut Config) {
         config.model_context_window = self.context_window;
         config.model_reasoning_effort = self.reasoning_effort.clone();
-        // Preserve the original Core's prompts/tools, but replace its unknown-
-        // model metadata with the actual selected host catalog. Otherwise its
-        // fallback max window clamps even an explicit larger host window.
+        // Initial and resumed threads read the config, while a model switch
+        // can render the catalog template again. Both must agree. Preserve a
+        // host's explicit custom instructions across model changes.
+        let instructions = config.base_instructions.get_or_insert_with(host_instructions);
         let mut info = codex_models_manager::model_info::model_info_from_slug(&self.id);
+        info.model_messages.get_or_insert_default().instructions_template =
+            Some(instructions.as_str().into());
         if let Some(window) = self.context_window {
             info.context_window = Some(window);
             info.max_context_window = Some(window);

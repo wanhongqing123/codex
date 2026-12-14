@@ -644,10 +644,12 @@ async fn run(
         )
         .await?,
     );
+    let mut extensions = ExtensionRegistryBuilder::new();
+    extensions.prompt_contributor(Arc::new(crate::host_model::CreatorSurface));
     let engine = MaichatEngine::from_config(
         &config,
         environments,
-        Arc::new(ExtensionRegistryBuilder::new().build()),
+        Arc::new(extensions.build()),
         Arc::new(Provider(
             Arc::clone(&credentials),
             options.credential_binding.clone(),
