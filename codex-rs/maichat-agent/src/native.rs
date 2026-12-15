@@ -52,6 +52,8 @@ thread_local! { static IN_CALLBACK: Cell<bool> = const { Cell::new(false) }; }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Options {
+    #[serde(default)]
+    completed_agent_messages_only: bool,
     storage_directory: PathBuf,
     workspace: PathBuf,
     helper_executable: Option<PathBuf>,
@@ -202,6 +204,7 @@ fn instances() -> &'static Mutex<HashMap<u64, Arc<Instance>>> {
 }
 
 struct Callback {
+    completed_agent_messages_only: bool,
     function: EventCallback,
     context: usize,
     order: Mutex<(u64, bool)>,
@@ -433,6 +436,23 @@ fn install_session(
                 }
                 Ok(None) => (),
                 Err(_) => sink.send("error", "", &owner, "approval_binding_failed"),
+            }
+            // Desktop IM-style delivery keeps activity and tools live. One
+            // ItemCompleted contains the complete assistant text for each
+            // commentary or final message. Skip partials before serialization
+            // and before the replay snapshot, including on a view switch.
+            if sink.completed_agent_messages_only {
+                use codex_protocol::items::TurnItem;
+                use codex_protocol::protocol::EventMsg;
+                match &event.msg {
+                    EventMsg::AgentMessageContentDelta(_) | EventMsg::AgentMessage(_) => continue,
+                    EventMsg::ItemStarted(started)
+                        if matches!(&started.item, TurnItem::AgentMessage(_)) =>
+                    {
+                        continue;
+                    }
+                    _ => {}
+                }
             }
             let mut display = projection.lock().await;
             display.observe(&event.msg);
@@ -1578,6 +1598,7 @@ unsafe fn create_engine(
         });
         let worker_instance = Arc::clone(&instance);
         let callback = Arc::new(Callback {
+            completed_agent_messages_only: options.completed_agent_messages_only,
             function,
             context: context as usize,
             order: Mutex::new((0, true)),

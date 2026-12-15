@@ -111,45 +111,46 @@ void orderedWorkerDelivery() {
   check(runtime.pollShutdown(), "shutdown failed");
 }
 
-void overflowKeepsStop() {
+void invalidCallbackKeepsStop() {
   Native native;
   Runtime runtime(native.api(), {}, 255, [] {});
   check(runtime.start("{}", credentials()), "create rejected");
   runtime.takeEvents();
-  for (int i = 0; i < 128; ++i)
-    native.emit("delta");
-  auto exact = runtime.takeEvents();
-  check(exact.json.size() == 128 && !exact.overflow,
-        "exact count budget rejected");
-  for (int i = 0; i < 129; ++i)
-    native.emit("delta");
+  native.emit("delta");
+  native.event(nullptr, 1, native.context);
   const auto result = runtime.takeEvents();
-  check(result.overflow && result.json.empty(),
-        "partial transcript escaped overflow");
-  check(!runtime.takeEvents().overflow, "overflow notification repeated");
-  check(!runtime.dispatchJson("{}"), "overflow accepted ordinary command");
+  check(result.overflow && result.json.empty(), "partial transcript escaped");
+  check(!runtime.takeEvents().overflow, "error notification repeated");
+  check(!runtime.dispatchJson("{}"), "accepted work after lost data");
   check(runtime.dispatchJson("{}", Runtime::DispatchKind::Interrupt),
-        "overflow blocked Stop");
+        "lost callback blocked Stop");
   native.emit("late");
-  check(runtime.takeEvents().json.empty(), "late delta escaped overflow");
-  check(native.dispatched == 1, "unexpected native admission");
+  check(runtime.takeEvents().json.empty(), "late delta escaped after loss");
 }
 
-void byteBudgetBoundary() {
+void streamingBurst() {
   Native native;
-  Runtime runtime(native.api(), {}, 255, [] {});
+  int wakes = 0;
+  Runtime runtime(native.api(), {}, 255, [&] { ++wakes; });
   check(runtime.start("{}", credentials()), "create rejected");
   runtime.takeEvents();
-  const std::string exact(8 * 1024 * 1024, 'x');
-  native.emit(exact);
-  auto batch = runtime.takeEvents();
-  check(batch.json.size() == 1 && batch.json.front().size() == exact.size(),
-        "exact byte budget rejected");
-  native.emit(exact);
-  native.emit("x");
-  batch = runtime.takeEvents();
-  check(batch.overflow && batch.json.empty(),
-        "byte overflow kept partial batch");
+  wakes = 0;
+  for (int i = 0; i < 10000; ++i)
+    native.emit(std::to_string(i));
+  const std::string chunk(1024 * 1024, 'x');
+  for (int i = 0; i < 9; ++i)
+    native.emit(chunk);
+  native.emit("complete");
+  const auto batch = runtime.takeEvents();
+  check(!batch.overflow && batch.json.size() == 10010 &&
+            batch.json.back() == "complete" && wakes == 1,
+        "streaming burst lost its terminal event");
+  for (int i = 0; i < 10000; ++i)
+    check(batch.json[i] == std::to_string(i), "changed order");
+  for (int i = 10000; i < 10009; ++i)
+    check(batch.json[i] == chunk, "changed content");
+  check(runtime.dispatchJson(chunk), "adapter rejected native input");
+  check(runtime.dispatchJson("{}"), "subsequent session blocked");
 }
 
 void canceledAcquisitionRetainsContexts() {
@@ -280,8 +281,8 @@ int main() {
       {"ordered worker delivery", orderedWorkerDelivery},
       {"mobile resolver context lifetime",
        mobileResolverRetainsItsContextThroughBusyShutdown},
-      {"overflow preserves Stop", overflowKeepsStop},
-      {"byte budget boundary", byteBudgetBoundary},
+      {"callback loss preserves Stop", invalidCallbackKeepsStop},
+      {"streaming burst", streamingBurst},
       {"canceled acquisition lifetime", canceledAcquisitionRetainsContexts},
       {"route and capability rejection", unknownRouteAndCapabilityFailClosed},
   };

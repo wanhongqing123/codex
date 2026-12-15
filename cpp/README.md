@@ -24,10 +24,12 @@ detaches events; the host schedules repeated nonblocking `pollShutdown` calls.
 It must keep Runtime alive while shutdown is busy. An abandoned busy instance
 retains its contexts until process exit rather than freeing native callback data.
 
-`takeEvents` returns ordered original-backend JSON, bounded to 128 events and
-8 MiB. Wake scheduling is coalesced for each pending batch. Overflow discards the
-entire batch and blocks ordinary work; explicit Interrupt remains available.
-The host must detach/reopen the source using the original snapshot contract.
+`takeEvents` swaps out all pending native callbacks in order. A burst schedules
+one wake. The adapter does not discard events or reject commands based on
+queue length, aggregate bytes or its own command length check. The native ABI
+validates each command. Hosts should drain promptly and batch presentation work.
+A stalled host can retain increasing amounts of memory. An invalid native
+callback or allocation failure invalidates the transcript and preserves Stop.
 The JSON contract is documented in
 `../codex-rs/maichat-agent/include/maichat_codex_agent.h`. This is a backend API;
 MaiChat's typed, backend-neutral conversation protocol remains a separate layer.
@@ -61,8 +63,8 @@ cmake --build <owned-existing-cpp-build> --parallel 3
 ctest --test-dir <owned-existing-cpp-build> --output-on-failure
 ```
 
-The owned ABI fixture checks callback ordering, byte/count bounds, Stop under
-overflow, unknown/replaced credential routes and cancellation while native
+The owned ABI fixture checks callback ordering, large bursts, Stop after
+callback loss, unknown/replaced credential routes and cancellation while native
 shutdown is busy. Real native-library tests are run separately by the host.
 
 Mobile hosts may use the `RoutedResolver` overload of `startRouted` to adapt

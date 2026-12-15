@@ -5,13 +5,14 @@
   "commit": "2a008e96b7a3610708ad43814b988051d0e97b5e",
   "license": "Apache-2.0; retain LICENSE, NOTICE and component notices",
   "localPatches": [
+    "Optional desktop delivery of complete assistant items with independent turn, question and tool events",
     "Workspace members restricted to embedded path dependency closure",
     "Unused lock packages pruned offline; retained versions/sources/checksums unchanged",
     "Cargo-classified unused Git patch declarations removed",
     "Cargo directory-source replacements under codex-rs/rust-vendor and offline mode",
     "Independent Agent module layout, byte-preserving checkout attributes, module docs and non-self-referential exporter manifest",
     "Normalize the derived lockfile trailing whitespace without changing package entries",
-    "Portable C++17 host runtime, credential callback ownership and bounded event queue in cpp/; platform loading/scheduling stay outside the module",
+    "Portable C++17 host runtime, credential callback ownership and ordered event delivery in cpp/; platform loading/scheduling stay outside the module",
     "Host tools use DynamicToolSpec and public Op::DynamicToolResult with one-use host identities, active-turn checks, item/turn cancellation and live approval. No dynamic tool patches to Core.",
     "Portable routed resolver overload for existing mobile account services, retaining callbacks through busy native shutdown",
     "Use existing rustix FileType normalization for no-follow Unix metadata/removal, preserving link rejection across Android ARM32 libc mode-width differences",
@@ -18325,8 +18326,8 @@
       "sha256": "315161f6d3ff2c70854c8fbe82fbdc8d2bde67c3f9231cc7a236130d6fe9e4ad"
     },
     "codex-rs/maichat-agent/include/maichat_codex_agent.h": {
-      "bytes": 8455,
-      "sha256": "fcba04120e982a70678f11f996aa6237efda48f000f14d6caa99e30977b6b88c"
+      "bytes": 8603,
+      "sha256": "a7521ba0bd87f68bc43b5a641c4e305d17c6125dfbf9738471e0734c8936dec7"
     },
     "codex-rs/maichat-agent/src/approvals.rs": {
       "bytes": 10359,
@@ -18357,8 +18358,8 @@
       "sha256": "ef4718a0f880ca21ec1db10f853e2b83e23ca58429889a2d9a67c492e19ba7dd"
     },
     "codex-rs/maichat-agent/src/native.rs": {
-      "bytes": 65679,
-      "sha256": "3b7d29c5fbff2c0e963142b6934ce59f37381a53efcc3208fb122dc016143b25"
+      "bytes": 69358,
+      "sha256": "89aff1dd23053b8e1dcb58c16435dedf6d8f86d09743edd643a7814fd694844c"
     },
     "codex-rs/maichat-agent/src/native_credentials.rs": {
       "bytes": 4941,
@@ -25733,28 +25734,28 @@
       "sha256": "2a4b6957b1254ee685cbdd3ee4508f97e9ce4ae83e325b50b5e03c023722ef4d"
     },
     "cpp/README.md": {
-      "bytes": 3953,
-      "sha256": "9b56fbb3318df16099ade6fa2abb29cafa1e91690ea3bcdd89efaff21206a680"
+      "bytes": 4399,
+      "sha256": "7bfd6d290d8649cfbb8d33954a994b75b0d3710f867aaefeb00118ab8c86aca9"
     },
     "cpp/include/CodexAgent/Credentials.h": {
       "bytes": 1322,
       "sha256": "0287fabf064bfa840fe5a42061c2871946b813fa2d12c76af6cf98b6767cf570"
     },
     "cpp/include/CodexAgent/Runtime.h": {
-      "bytes": 3711,
-      "sha256": "8059be5b633e1570d428af87a4ab97ee20deaf0fe94d9fae188e0fb63ac2de0b"
+      "bytes": 3696,
+      "sha256": "7f85ac10c60bc888be7e132c85a56380ab1e76c6938269092b4d0a1bb54202c2"
     },
     "cpp/src/Credentials.cpp": {
       "bytes": 2113,
       "sha256": "598c024abaa3f75f230d80f47b37f9fc6e454539f89a39e68469f673f1466db6"
     },
     "cpp/src/Runtime.cpp": {
-      "bytes": 7880,
-      "sha256": "63aebb7719d53e570cd2c438140c943d41e40143817d7fcc80c2435d906c80fa"
+      "bytes": 7799,
+      "sha256": "361182dbc0ff077e724e22b251c9639329ab507c5f9e7042ca5ed40d34c3e20c"
     },
     "cpp/tests/RuntimeTest.cpp": {
-      "bytes": 11905,
-      "sha256": "0490db118c5924ff3e4e4b636b8cf7e8be3251b3d91de48a20e3e2ba63d018d4"
+      "bytes": 12038,
+      "sha256": "3db84cfd7be09660b0d7d97b6f835fed9590e3bd2321df83a3dec804a1a384eb"
     },
     "codex-rs/maichat-agent/src/host_tools.rs": {
       "bytes": 7636,

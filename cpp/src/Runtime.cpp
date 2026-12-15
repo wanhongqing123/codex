@@ -17,7 +17,6 @@ struct Runtime::State {
   std::mutex mutex;
   Wake wake;
   std::vector<std::string> events;
-  std::size_t bytes = 0;
   bool overflow = false;
   bool overflowDelivered = false;
   bool closing = false;
@@ -99,8 +98,8 @@ bool Runtime::dispatchJson(std::string_view command, DispatchKind kind) {
 }
 std::int32_t Runtime::submitJson(std::string_view command, DispatchKind kind) {
   const auto &s = state_;
-  const auto limit = kind == DispatchKind::ToolResult ? 512 * 1024 : 65536;
-  if (s->closing || !s->handle || command.size() > std::size_t(limit))
+  // Native dispatch owns input validation. Pass its exact status through.
+  if (s->closing || !s->handle || command.empty())
     return 1;
   {
     std::lock_guard<std::mutex> lock(s->mutex);
@@ -124,7 +123,6 @@ Runtime::Events Runtime::takeEvents() {
     return result;
   }
   result.json.swap(state_->events);
-  state_->bytes = 0;
   return result;
 }
 
@@ -140,15 +138,14 @@ void Runtime::event(const std::uint8_t *bytes, std::size_t length,
       if (s.closing || s.overflow)
         return;
       const bool first = s.events.empty();
-      if (!bytes || length > 8 * 1024 * 1024 - s.bytes ||
-          s.events.size() >= 128) {
+      // Copy all valid callbacks, even if the host loop is busy rendering.
+      // Swapping the queue in takeEvents keeps delivery ordered and cheap.
+      if (!bytes) {
         s.events.clear();
-        s.bytes = 0;
         s.overflow = true;
         wake = s.wake;
       } else {
         s.events.emplace_back(reinterpret_cast<const char *>(bytes), length);
-        s.bytes += length;
         if (first)
           wake = s.wake;
       }
@@ -166,7 +163,6 @@ void Runtime::event(const std::uint8_t *bytes, std::size_t length,
         if (s.closing)
           return;
         s.events.clear();
-        s.bytes = 0;
         s.overflow = true;
         wake = s.wake;
       }
@@ -211,7 +207,6 @@ void Runtime::beginShutdown() {
       return;
     state_->closing = true;
     state_->events.clear();
-    state_->bytes = 0;
     state_->wake = {};
   }
   if (state_->credentials)

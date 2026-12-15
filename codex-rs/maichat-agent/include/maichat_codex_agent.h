@@ -49,6 +49,8 @@ typedef int32_t (*maichat_codex_routed_credential_callback)(uint64_t account_gen
  * helper_executable, model:{id,base_url,wire_api:"responses",reasoning_effort?,
  * context_window?,reasoning_efforts?:string[],supports_images?:bool}. The host owns the
  * model route. Storage retains backend history/MCP configuration, not Codex login.
+ * Optional completed_agent_messages_only (default false) delivers assistant
+ * text on each completed message and keeps turn and tool events live.
  * Optional host_tools:[{name,description,input_schema,requires_approval}] uses
  * original dynamic-tool execution. At most64 unique tools, object schemas.
  * Only the host's approved directory belongs here. Native publishes approval

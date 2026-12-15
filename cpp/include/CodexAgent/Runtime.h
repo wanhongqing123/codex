@@ -39,8 +39,8 @@ public:
   enum class DispatchKind { Command, Interrupt, ToolResult };
   struct Events {
     std::vector<std::string> json;
-    // A dropped delta invalidates the entire pending batch. Reattach using
-    // the original native snapshot; never display a partial transcript.
+    // Reports actual callback data loss (invalid pointer or allocation
+    // failure). Backlog alone does not invalidate a session.
     bool overflow = false;
   };
 
