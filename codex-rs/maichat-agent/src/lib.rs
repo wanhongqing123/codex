@@ -447,42 +447,14 @@ impl MaichatAgentCommands {
         cursor: Option<String>,
         max_bytes: usize,
     ) -> anyhow::Result<tools::ToolPage> {
-        use codex_thread_store::{ItemSortKey, ListItemsParams, SortDirection};
-        anyhow::ensure!(
-            !turn_id.is_empty()
-                && turn_id.len() <= 256
-                && !item_id.is_empty()
-                && item_id.len() <= 256,
-            "Invalid tool target"
-        );
-        let mut page = self
-            .manager
-            .thread_store()
-            .list_items(ListItemsParams {
-                item_ids: Some(vec![item_id.clone()]),
-                thread_id: self.thread_id,
-                turn_id: Some(turn_id.clone()),
-                include_archived: false,
-                position: None,
-                page_size: 1,
-                sort_direction: SortDirection::Desc,
-                sort_key: ItemSortKey::CreatedAtOrdinal,
-                after_updated_at_ordinal: None,
-                before_updated_at_ordinal: None,
-            })
-            .await?;
-        anyhow::ensure!(page.items.len() == 1, "Tool target unavailable");
-        let row = page.items.remove(0);
-        anyhow::ensure!(
-            row.item_id == item_id && row.turn_id == turn_id,
-            "Tool target mismatch"
-        );
+        let row = read_tool_item(&self.manager, self.thread_id, turn_id, item_id).await?;
         tools::project(
             &self.thread_id.to_string(),
             row,
             field,
             cursor.as_deref(),
             max_bytes,
+            false,
         )
     }
 
@@ -542,13 +514,44 @@ async fn read_page(
     history::project(page)
 }
 
+// Both local disclosure and passive sync must address the same stored item.
+async fn read_tool_item(
+    manager: &ThreadManager,
+    thread_id: ThreadId,
+    turn_id: String,
+    item_id: String,
+) -> anyhow::Result<codex_thread_store::StoredThreadItem> {
+    use codex_thread_store::{ItemSortKey, ListItemsParams, SortDirection};
+    anyhow::ensure!(
+        !turn_id.is_empty() && turn_id.len() <= 256 && !item_id.is_empty() && item_id.len() <= 256,
+        "Invalid tool target"
+    );
+    let mut page = manager
+        .thread_store()
+        .list_items(ListItemsParams {
+            item_ids: Some(vec![item_id.clone()]),
+            thread_id,
+            turn_id: Some(turn_id.clone()),
+            include_archived: false,
+            position: None,
+            page_size: 1,
+            sort_direction: SortDirection::Desc,
+            sort_key: ItemSortKey::CreatedAtOrdinal,
+            after_updated_at_ordinal: None,
+            before_updated_at_ordinal: None,
+        })
+        .await?;
+    anyhow::ensure!(page.items.len() == 1, "Tool target unavailable");
+    let row = page.items.remove(0);
+    anyhow::ensure!(
+        row.item_id == item_id && row.turn_id == turn_id,
+        "Tool target mismatch"
+    );
+    Ok(row)
+}
+
 impl MaichatEngine {
-    async fn sync_history(
-        &self,
-        thread: &str,
-        cursor: Option<String>,
-        limit: usize,
-    ) -> anyhow::Result<history::HistoryPage> {
+    async fn sync_root(&self, thread: &str) -> anyhow::Result<ThreadId> {
         let thread_id = ThreadId::from_string(thread)?;
         let owner = self
             .manager
@@ -566,6 +569,32 @@ impl MaichatEngine {
                     == codex_protocol::protocol::SessionSource::Custom("maichat".to_owned()),
             "not a host root"
         );
+        Ok(thread_id)
+    }
+
+    // A remote detail request is a store read, even when the thread is closed.
+    // It must never resume the executor or rebuild any interactive waiters.
+    async fn sync_tool_field(
+        &self,
+        thread: &str,
+        turn_id: String,
+        item_id: String,
+        field: tools::ToolField,
+        cursor: Option<String>,
+        max_bytes: usize,
+    ) -> anyhow::Result<tools::ToolPage> {
+        let thread_id = self.sync_root(thread).await?;
+        let row = read_tool_item(&self.manager, thread_id, turn_id, item_id).await?;
+        tools::project(thread, row, field, cursor.as_deref(), max_bytes, true)
+    }
+
+    async fn sync_history(
+        &self,
+        thread: &str,
+        cursor: Option<String>,
+        limit: usize,
+    ) -> anyhow::Result<history::HistoryPage> {
+        let thread_id = self.sync_root(thread).await?;
         read_page(&self.manager, thread_id, cursor, limit).await
     }
 }

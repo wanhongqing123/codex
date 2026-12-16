@@ -137,12 +137,19 @@ enum Command {
         model_route: String,
         effort: Option<String>,
     },
+    SessionControl {
+        request_id: String,
+        thread_id: String,
+        action: String,
+    },
     ToolField {
         request_id: String,
         thread_id: String,
         turn_id: String,
         item_id: String,
         field: crate::tools::ToolField,
+        #[serde(default)]
+        sync_read: bool,
         cursor: Option<String>,
         max_bytes: usize,
     },
@@ -1121,6 +1128,68 @@ async fn run(
                     callback.send("error", &request_id, &thread_id, "unknown_thread");
                 }
             }
+            Command::SessionControl {
+                request_id,
+                thread_id,
+                action,
+            } => {
+                use codex_protocol::config_types::ModeKind;
+                use codex_protocol::protocol::{Op, ThreadSettingsOverrides};
+                let Some(session) = sessions.get(&thread_id) else {
+                    callback.send("error", &request_id, &thread_id, "unknown_thread");
+                    continue;
+                };
+                let thread = &session.commands.thread;
+                let busy = thread.has_active_turn().await;
+                if busy && action != "status" {
+                    callback.send("error", &request_id, &thread_id, "thread_busy");
+                    continue;
+                }
+                // Use Core's own collaboration preset and preserve the selected
+                // model and effort. A mode change never grants permissions.
+                match action.as_str() {
+                    "plan" | "build" => {
+                        let mode = if action == "plan" { ModeKind::Plan } else { ModeKind::Default };
+                        let Some(mut mask) = engine.manager.list_collaboration_modes().into_iter()
+                            .find(|entry| entry.mode == Some(mode)) else {
+                            callback.send("error", &request_id, &thread_id, "mode_unavailable");
+                            continue;
+                        };
+                        mask.model = None;
+                        mask.reasoning_effort = None;
+                        let current = thread.configured_snapshot().await;
+                        let settings = ThreadSettingsOverrides {
+                            collaboration_mode: Some(current.collaboration_mode.apply_mask(&mask)),
+                            ..Default::default()
+                        };
+                        if thread.update_thread_settings(settings).await.is_err()
+                            || thread.configured_snapshot().await.collaboration_mode.mode != mode {
+                            callback.send("error", &request_id, &thread_id, "mode_rejected");
+                            continue;
+                        }
+                    }
+                    "compact" => {
+                        if thread.submit(Op::Compact).await.is_err() {
+                            callback.send("error", &request_id, &thread_id, "compact_rejected");
+                            continue;
+                        }
+                    }
+                    "status" => {}
+                    _ => {
+                        callback.send("error", &request_id, &thread_id, "unknown_control");
+                        continue;
+                    }
+                }
+                let current = thread.configured_snapshot().await;
+                callback.send("session_control", &request_id, &thread_id, serde_json::json!({
+                    "mode": current.collaboration_mode.mode,
+                    "model": current.model,
+                    "effort": current.reasoning_effort,
+                    "workspace": current.cwd(),
+                    "busy": busy,
+                    "policy": session.commands.policy().await,
+                }));
+            }
             Command::ToolField {
                 request_id,
                 thread_id,
@@ -1129,20 +1198,24 @@ async fn run(
                 field,
                 cursor,
                 max_bytes,
+                sync_read,
             } => {
-                if let Some(session) = sessions.get(&thread_id) {
-                    match session
+                let page = if sync_read {
+                    engine
+                        .sync_tool_field(&thread_id, turn_id, item_id, field, cursor, max_bytes)
+                        .await
+                } else if let Some(session) = sessions.get(&thread_id) {
+                    session
                         .commands
                         .tool_field(turn_id, item_id, field, cursor, max_bytes)
                         .await
-                    {
-                        Ok(page) => callback.send("tool_page", &request_id, &thread_id, page),
-                        Err(_) => {
-                            callback.send("error", &request_id, &thread_id, "tool_read_failed")
-                        }
-                    }
                 } else {
                     callback.send("error", &request_id, &thread_id, "unknown_thread");
+                    continue;
+                };
+                match page {
+                    Ok(page) => callback.send("tool_page", &request_id, &thread_id, page),
+                    Err(_) => callback.send("error", &request_id, &thread_id, "tool_read_failed"),
                 }
             }
             Command::AnswerQuestion {
@@ -1435,6 +1508,7 @@ fn valid_request(command: &Command) -> bool {
         | Command::History { request_id, .. }
         | Command::ManageSession { request_id, .. }
         | Command::SyncHistory { request_id, .. }
+        | Command::SessionControl { request_id, .. }
         | Command::ToolField { request_id, .. }
         | Command::PermissionPolicy { request_id, .. }
         | Command::SelectPermissionPolicy { request_id, .. }

@@ -20,6 +20,7 @@ pub struct ToolPage {
     pub field: ToolField,
     pub text: String,
     pub next_cursor: Option<String>,
+    pub total_bytes: usize,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -28,6 +29,8 @@ struct Cursor {
     turn: String,
     item: String,
     field: ToolField,
+    #[serde(default)]
+    structured: bool,
     revision: u64,
     offset: usize,
 }
@@ -38,6 +41,7 @@ pub(crate) fn project(
     field: ToolField,
     cursor: Option<&str>,
     max_bytes: usize,
+    structured: bool,
 ) -> anyhow::Result<ToolPage> {
     anyhow::ensure!(
         (256..=32768).contains(&max_bytes),
@@ -52,7 +56,14 @@ pub(crate) fn project(
         raw["id"].as_str() == Some(row.item_id.as_str()),
         "Stored tool identity mismatch"
     );
+    // Remote viewers expose cwd alongside the command in the input field.
+    // Keep this projection out of history and out of local plain-text reads.
+    let input;
     let value = match (raw["type"].as_str(), field) {
+        (Some("commandExecution"), ToolField::Input) if structured => {
+            input = serde_json::json!({"cmd":raw["command"], "workdir":raw["cwd"]});
+            Some(&input)
+        }
         (Some("commandExecution"), ToolField::Input) => raw.get("command"),
         (Some("commandExecution"), ToolField::WorkingDirectory) => raw.get("cwd"),
         (Some("commandExecution"), ToolField::Output) => raw.get("aggregatedOutput"),
@@ -77,6 +88,7 @@ pub(crate) fn project(
         turn: row.turn_id.clone(),
         item: row.item_id.clone(),
         field,
+        structured,
         revision: row.updated_at_ordinal,
         offset: 0,
     };
@@ -88,6 +100,7 @@ pub(crate) fn project(
                 && old.turn == current.turn
                 && old.item == current.item
                 && old.field == field
+                && old.structured == current.structured
                 && old.revision == current.revision,
             "Tool changed; restart field read"
         );
@@ -112,6 +125,7 @@ pub(crate) fn project(
         field,
         text,
         next_cursor,
+        total_bytes: content.len(),
     })
 }
 
@@ -135,24 +149,36 @@ mod tests {
     }
     #[test]
     fn field_pages_preserve_utf8_and_bind_revision_target_and_field() {
-        let first = project("owner", row(), ToolField::Output, None, 256).unwrap();
+        let first = project("owner", row(), ToolField::Output, None, 256, false).unwrap();
         assert_eq!(first.text.len(), 255);
+        assert_eq!(first.total_bytes, 900);
+        let input = project("owner", row(), ToolField::Input, None, 256, true).unwrap();
+        let value: Value = serde_json::from_str(&input.text).unwrap();
+        assert_eq!(value["cmd"], "owned-command");
+        assert_eq!(value["workdir"], "/owned/work");
         let next = first.next_cursor.as_deref();
-        let second = project("owner", row(), ToolField::Output, next, 256).unwrap();
+        let second = project("owner", row(), ToolField::Output, next, 256, false).unwrap();
         assert_eq!(second.text.len(), 255);
         let mut changed = row();
         changed.updated_at_ordinal += 1;
-        assert!(project("owner", changed, ToolField::Output, next, 256).is_err());
-        assert!(project("other", row(), ToolField::Output, next, 256).is_err());
-        assert!(project("owner", row(), ToolField::Input, next, 256).is_err());
+        assert!(project("owner", changed, ToolField::Output, next, 256, false).is_err());
+        assert!(project("other", row(), ToolField::Output, next, 256, false).is_err());
+        assert!(project("owner", row(), ToolField::Input, next, 256, false).is_err());
         assert_eq!(
-            project("owner", row(), ToolField::WorkingDirectory, None, 256)
-                .unwrap()
-                .text,
+            project(
+                "owner",
+                row(),
+                ToolField::WorkingDirectory,
+                None,
+                256,
+                false
+            )
+            .unwrap()
+            .text,
             "/owned/work"
         );
         assert_eq!(
-            project("owner", row(), ToolField::Error, None, 256)
+            project("owner", row(), ToolField::Error, None, 256, false)
                 .unwrap()
                 .text,
             ""
