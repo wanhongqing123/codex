@@ -441,6 +441,11 @@ impl<'a> ToolRuntime<UnifiedExecRequest<'_>, UnifiedExecAttempt> for UnifiedExec
         if let Some(sidecar) = metrics_sidecar.as_ref() {
             sidecar.install_output_env(&mut env);
         }
+        // Keep the host's install path out of remote execution requests.
+        #[cfg(windows)]
+        if !environment_is_remote {
+            crate::tools::runtimes::windows_shell_path::prepend(&mut env);
+        }
         #[cfg(unix)]
         let runtime_path_prepends = {
             let mut runtime_path_prepends = RuntimePathPrepends::default();

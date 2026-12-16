@@ -385,14 +385,14 @@ fn prepare_user_shell_exec_command(
 
     #[cfg(not(unix))]
     {
+        #[cfg(windows)]
+        crate::tools::runtimes::windows_shell_path::prepend(exec_env_map);
         maybe_wrap_shell_lc_with_snapshot(
             display_command,
             shell,
             shell_snapshot,
             shell_environment_set,
             exec_env_map,
-            // On non-Unix targets, arg0 has already prepended the package path
-            // to the process PATH before create_env() builds exec_env_map.
             // RuntimePathPrepends is only needed for Unix shell snapshot replay.
             &RuntimePathPrepends::default(),
         )

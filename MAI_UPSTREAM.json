@@ -21,7 +21,8 @@
     "ABI3 passive history reads for same-account desktop roots and expected-turn steering and interrupt checks",
     "Host-owned root lifecycle, workspace settings and resume, checked workspace image references and idle-only scheduled input",
     "Clear a confirmed idle root with the native paginated revert before its first turn, preserving the logical thread and workspace",
-    "Apply MaiChat Creator identity in the embedded model configuration and catalog while retaining upstream working rules"
+    "Apply MaiChat Creator identity in the embedded model configuration and catalog while retaining upstream working rules",
+    "Prepend the packaged ripgrep directory to local Windows shell child environments only"
   ],
   "removedLockPackages": 309,
   "removedUnusedPatches": [
@@ -10702,8 +10703,8 @@
       "sha256": "48693b422195afa10ac60f9599640b2d9c822f24ff1831abdfe66d3edfadad55"
     },
     "codex-rs/core/src/tasks/user_shell.rs": {
-      "bytes": 16504,
-      "sha256": "d005e59fc1f88f7f4f7b2d0d6fbe2906dbd0ab6e8d1da6ea62a075e9f2e3cdd0"
+      "bytes": 16447,
+      "sha256": "9fc17ad54e652df9bc74c33ff5734eb938ec2271715a3b7668a4c48b710c3c43"
     },
     "codex-rs/core/src/tasks/user_shell_tests.rs": {
       "bytes": 1921,
@@ -11258,8 +11259,8 @@
       "sha256": "2a4097040aeb634fcb01c2762b2b1dbffb81789e9b77edd46aa80f7d7d8f161b"
     },
     "codex-rs/core/src/tools/runtimes/mod.rs": {
-      "bytes": 32555,
-      "sha256": "fee20c953c32c35c299c30cdbe17c5266c05eeba5dba9cbe1e3ed5836b442183"
+      "bytes": 32606,
+      "sha256": "c741ee61f3f59e97b7cf05d5da05625585f35cb1adc092cf75ea063444b8d47d"
     },
     "codex-rs/core/src/tools/runtimes/mod_tests.rs": {
       "bytes": 73559,
@@ -11274,8 +11275,12 @@
       "sha256": "ac24c880d462414e89b9a4cac5538ce5d50c4ff9bd5ae0b0fe84e16b4b6c4a17"
     },
     "codex-rs/core/src/tools/runtimes/unified_exec.rs": {
-      "bytes": 36667,
-      "sha256": "74b7c9f7e23c475ae3ba515682015c6ac15694be59780eb036c3d2660d93f9af"
+      "bytes": 36886,
+      "sha256": "20605ed02cd59240128893bebdfb6dbab27ecced63ab781465d379bef4eb0e00"
+    },
+    "codex-rs/core/src/tools/runtimes/windows_shell_path.rs": {
+      "bytes": 3114,
+      "sha256": "c446390660ba1239a1e081fe8bc3568d21305616da919ecf5fc50ecd82529f93"
     },
     "codex-rs/core/src/tools/sandboxing.rs": {
       "bytes": 21383,
