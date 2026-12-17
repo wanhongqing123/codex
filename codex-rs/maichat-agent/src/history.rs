@@ -6,6 +6,24 @@ use serde::Serialize;
 use serde_json::Value;
 use serde_json::json;
 
+// The desktop stages pasted images as image-<12 random ASCII characters>.png.
+// Retain only that opaque key from a typed local image, never a path, arbitrary
+// file name, inline pixels or an ID inferred from user-authored text.
+pub(crate) fn desktop_image(path: &std::path::Path) -> Option<Value> {
+    if !path.is_absolute() || !path.parent()?.ends_with(".maichat/session-attachments") {
+        return None;
+    }
+    let key = path
+        .file_name()?
+        .to_str()?
+        .strip_prefix("image-")?
+        .strip_suffix(".png")?;
+    if key.len() != 12 || !key.bytes().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    Some(json!({"type":"desktop_image","key":key}))
+}
+
 const MAX_PAGE_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Serialize)]
@@ -57,8 +75,11 @@ fn project_item(source: StoredThreadItem) -> anyhow::Result<Option<HistoryItem>>
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter(|part| part["type"] == "text")
-                .map(|part| json!({"type":"text", "text":part["text"]}))
+                .filter_map(|part| match part["type"].as_str()? {
+                    "text" => Some(json!({"type":"text", "text":part["text"]})),
+                    "localImage" => desktop_image(std::path::Path::new(part["path"].as_str()?)),
+                    _ => None,
+                })
                 .collect::<Vec<_>>();
             json!({"type":"UserMessage", "id":source.item_id, "content":content})
         }
@@ -134,6 +155,27 @@ mod tests {
         ] {
             assert!(!bytes.contains(private));
         }
+    }
+
+    #[test]
+    fn history_keeps_only_a_managed_image_key() {
+        let root = std::env::temp_dir().join("owned-project");
+        let dir = root.join(".maichat/session-attachments");
+        let item = original(json!({"type":"userMessage","id":"owned-tool","content":[
+            {"type":"text","text":"caption"},
+            {"type":"localImage","path":dir.join("image-Abc123Def456.png")},
+            {"type":"localImage","path":root.join("image-Abc123Def456.png")},
+            {"type":"localImage","path":dir.join("private-original.png")},
+            {"type":"image","url":"data:image/png;base64,private"}
+        ]}));
+        let projected = project_item(item).unwrap().unwrap();
+        assert_eq!(
+            projected.item["content"],
+            json!([
+                {"type":"text","text":"caption"},
+                {"type":"desktop_image","key":"Abc123Def456"}
+            ])
+        );
     }
 
     #[test]

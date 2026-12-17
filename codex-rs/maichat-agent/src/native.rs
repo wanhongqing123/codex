@@ -464,7 +464,34 @@ fn install_session(
             let mut display = projection.lock().await;
             display.observe(&event.msg);
             if display_event(&event.msg) {
-                sink.send("core_event", "", &owner, &event);
+                // Give local images the same display-only key on live delivery,
+                // reattachment and history reads. Keep the original event and
+                // receipt identity intact for Core and the executing turn.
+                use codex_protocol::items::TurnItem;
+                use codex_protocol::protocol::EventMsg;
+                let item = match &event.msg {
+                    EventMsg::ItemStarted(e) => Some(&e.item),
+                    EventMsg::ItemCompleted(e) => Some(&e.item),
+                    _ => None,
+                };
+                if let Some(TurnItem::UserMessage(user)) = item
+                    && user
+                        .content
+                        .iter()
+                        .any(|part| matches!(part, UserInput::LocalImage { .. }))
+                    && let Ok(mut projected) = serde_json::to_value(&event)
+                {
+                    if let Some(content) = projected["msg"]["item"]["content"].as_array_mut() {
+                        for (value, input) in content.iter_mut().zip(&user.content) {
+                            if let UserInput::LocalImage { path, .. } = input {
+                                *value = crate::history::desktop_image(path).unwrap_or_default();
+                            }
+                        }
+                    }
+                    sink.send("core_event", "", &owner, projected);
+                } else {
+                    sink.send("core_event", "", &owner, &event);
+                }
             }
             drop(display);
             // Only the live event pump can publish a host request. Snapshots

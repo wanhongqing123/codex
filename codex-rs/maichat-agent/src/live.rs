@@ -61,6 +61,7 @@ impl LiveProjection {
                     .iter()
                     .filter_map(|part| match part {
                         UserInput::Text { text, .. } => Some(json!({"type":"text", "text":text})),
+                        UserInput::LocalImage { path, .. } => crate::history::desktop_image(path),
                         _ => None,
                     })
                     .collect::<Vec<_>>();
@@ -207,6 +208,35 @@ mod tests {
             started_at_ms: 10,
         })
     }
+    #[test]
+    fn snapshot_preserves_local_image_key_without_workspace_or_client_id() {
+        let mut projection = LiveProjection::new(owner(), false);
+        projection.running_turn = Some("owned-turn".to_owned());
+        let mut event = started("owned-photo", "UserMessage", "caption");
+        let EventMsg::ItemStarted(start) = &mut event else {
+            unreachable!();
+        };
+        let TurnItem::UserMessage(user) = &mut start.item else {
+            unreachable!();
+        };
+        user.content.push(UserInput::LocalImage {
+            path: std::env::temp_dir()
+                .join("owned-workspace/.maichat/session-attachments/image-123456ABCdef.png"),
+            detail: None,
+        });
+        projection.observe(&event);
+        let snapshot = projection.snapshot().unwrap();
+        let item = &snapshot.items[0].item;
+        assert_eq!(
+            item["content"],
+            json!([
+                {"type":"text", "text":"caption"},
+                {"type":"desktop_image", "key":"123456ABCdef"}
+            ])
+        );
+        assert!(item.get("client_id").is_none());
+    }
+
     #[test]
     fn snapshot_keeps_original_text_and_ids_without_receipts_or_foreign_items() {
         let mut projection = LiveProjection::new(owner(), false);
