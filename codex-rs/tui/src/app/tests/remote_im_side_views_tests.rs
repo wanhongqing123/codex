@@ -81,7 +81,7 @@ async fn background_im_side_completion_preserves_foreground_selection() {
     let (mut widget, _sender, _events, _ops) =
         boxed_future!(make_chatwidget_manual_with_sender()).await;
     widget.handle_side_thread_session(test_thread_session(side, app.config.cwd.to_path_buf()));
-    app.insert_attached_widget(key, widget);
+    app.insert_attached_widget(key, widget, app.task_root);
     let mut state = SideThreadState::new(foreground);
     state.auto_return_on_turn_complete = true;
     app.threads.side_threads.insert(side, state);
@@ -123,7 +123,7 @@ async fn assert_foreground_im_side_completion_route() -> Result<()> {
         let parent_id = parent.session.thread_id;
         let child_id = child.session.thread_id;
         let owner = server.backend_id();
-        app.app_server_backend_id = Some(owner);
+        app.bind_test_backend(owner);
         app.ensure_thread_channel(parent_id).backend_id = Some(owner);
         boxed_future!(app.enqueue_primary_thread_session(parent.session, parent.turns)).await?;
         boxed_future!(drain_app_events(
@@ -144,7 +144,7 @@ async fn assert_foreground_im_side_completion_route() -> Result<()> {
             .set_session(child.session.clone(), child.turns);
         let mut widget = super::view_routing_tests::widget(&app, &mut tui);
         widget.handle_side_thread_session(child.session);
-        app.insert_attached_widget(child_key, widget);
+        app.insert_attached_widget(child_key, widget, app.task_root);
         let mut side = SideThreadState::new(parent_id);
         side.auto_return_on_turn_complete = true;
         color_eyre::eyre::ensure!(

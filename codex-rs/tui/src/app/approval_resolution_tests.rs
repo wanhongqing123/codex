@@ -290,7 +290,7 @@ async fn remote_im_approval_uses_resident_origin_without_selecting_or_clearing_f
     let backend = app.thread_views.selected_backend_id();
     let origin_thread = ThreadId::new();
     let foreground_thread = ThreadId::new();
-    app.app_server_backend_id = Some(backend);
+    app.bind_test_backend(backend);
     app.bind_thread_view(Some(foreground_thread));
     prepare_resident_remote_approval(&mut app.chat_widget, foreground_thread, "task-b");
     let foreground_view_id = app.chat_widget.view_id().clone();

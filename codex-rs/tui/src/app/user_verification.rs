@@ -141,7 +141,7 @@ impl App {
                 }
             }
         };
-        if self.app_server_backend_id == Some(app_server.backend_id()) {
+        if self.selected_backend_id() == app_server.backend_id() {
             self.chat_widget.dismiss_app_server_request(
                 &ResolvedAppServerRequest::McpElicitation {
                     server_name: server_name.clone(),
@@ -150,7 +150,7 @@ impl App {
             );
         }
         let op = AppCommand::resolve_user_verification(server_name, request_id, response);
-        if self.app_server_backend_id != Some(app_server.backend_id())
+        if self.selected_backend_id() != app_server.backend_id()
             || self.current_displayed_thread_id() != Some(thread_id)
         {
             // Verification completes through this local app-server flow, not

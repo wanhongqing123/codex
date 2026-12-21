@@ -5,7 +5,7 @@ expression: "format!(\"enabled:\\n{}\\n---\\ndisabled:\\n{}\", text(after), text
 ---
 enabled:
 
-  >_ OpenAI Codex (v0.177.4+multi-ai.50c90d2e92)
+  >_ OpenAI Codex (v0.179.0+multi-ai.def35dcf1e)
      /tmp/project
 
 
@@ -51,7 +51,7 @@ enabled:
 ---
 disabled:
 
-  >_ OpenAI Codex (v0.177.4+multi-ai.50c90d2e92)
+  >_ OpenAI Codex (v0.179.0+multi-ai.def35dcf1e)
      /tmp/project
 
 

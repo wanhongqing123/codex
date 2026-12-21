@@ -74,6 +74,28 @@ struct StatusRateLimitState {
     refreshing_rate_limits: bool,
 }
 
+#[cfg(test)]
+#[test]
+fn remote_im_status_distinguishes_low_quota_from_exhausted_quota() {
+    let quota = |less_than_one_percent_left| StatusRateLimitRow {
+        field_id: None,
+        label: "Monthly".to_owned(),
+        value: StatusRateLimitValue::Window {
+            percent_used: 100.0,
+            less_than_one_percent_left,
+            resets_at: Some("tomorrow".to_owned()),
+            details: None,
+        },
+    };
+    assert_eq!(
+        StatusReport::remote_im_rate_limit_row_lines(&[quota(true), quota(false)]),
+        [
+            "Monthly: <1% left (resets tomorrow)",
+            "Monthly: 0% left (resets tomorrow)"
+        ]
+    );
+}
+
 impl StatusRateLimitState {
     fn update_quota_plan(&mut self, quota_plan: Option<PlanType>) {
         if let (Some(StatusAccountDisplay::ChatGpt { plan, .. }), Some(quota_plan)) =
@@ -216,6 +238,7 @@ pub(crate) fn new_status_output_with_rate_limits(
         config,
         model_name.to_string(),
         Some(&ConfirmedPermissions {
+            block_directory_fork: false,
             profile: config.permissions.effective_permission_profile(),
             active: config.permissions.active_permission_profile(),
             policy: config.permissions.approval_policy.value().into(),
@@ -498,11 +521,17 @@ impl StatusReport {
             match &row.value {
                 StatusRateLimitValue::Window {
                     percent_used,
+                    less_than_one_percent_left,
                     resets_at,
                     details,
                 } => {
                     let percent_remaining = (100.0 - percent_used).clamp(0.0, 100.0);
-                    let mut value = format_status_limit_summary(percent_remaining);
+                    // Preserve the server's sub-percent hint in the IM snapshot too.
+                    let mut value = if *less_than_one_percent_left {
+                        "<1% left".to_owned()
+                    } else {
+                        format_status_limit_summary(percent_remaining)
+                    };
                     if let Some(resets_at) = resets_at.as_ref() {
                         value.push_str(&format!(" (resets {resets_at})"));
                     }
@@ -668,11 +697,16 @@ impl StatusReport {
             match &row.value {
                 StatusRateLimitValue::Window {
                     percent_used,
+                    less_than_one_percent_left,
                     resets_at,
                     details,
                 } => {
                     let percent_remaining = (100.0 - percent_used).clamp(0.0, 100.0);
-                    let summary = format_status_limit_summary(percent_remaining);
+                    let summary = if *less_than_one_percent_left {
+                        "<1% left".to_owned()
+                    } else {
+                        format_status_limit_summary(percent_remaining)
+                    };
                     value = summary.clone();
                     let full_value_spans = vec![
                         Span::from(render_status_limit_progress_bar(percent_remaining)),

@@ -51,6 +51,7 @@ use uuid::Uuid;
 use crate::app_command::AppCommand;
 use crate::app_server_session::AppServerStartedThread;
 use crate::backend_id::BackendId;
+use crate::backend_id::ThreadKey;
 use crate::bottom_pane::ApprovalRequest;
 use crate::bottom_pane::StatusLineItem;
 use crate::bottom_pane::TerminalTitleItem;
@@ -216,6 +217,24 @@ pub(crate) struct PluginRemoteSectionError {
     pub(crate) message: String,
 }
 
+/// Identifies whose limits were requested. Account limits are shared across chats,
+/// while a provider can have a different configuration in each thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RateLimitSource {
+    Account,
+    Provider {
+        thread_id: ThreadId,
+        provider_id: String,
+    },
+}
+
+#[derive(Debug)]
+pub(crate) enum RateLimitReadError {
+    /// The server confirmed that this thread's provider has no usage endpoint.
+    UsageUnavailable,
+    Failed(String),
+}
+
 /// Distinguishes why a rate-limit refresh was requested so the completion
 /// handler can route the result correctly.
 ///
@@ -229,7 +248,7 @@ pub(crate) struct PluginRemoteSectionError {
 /// rows before showing redemption choices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RateLimitRefreshOrigin {
-    /// Eagerly fetched after bootstrap for `/status` data and reset availability.
+    /// Fetch ChatGPT quota and reset availability after bootstrap.
     StartupPrefetch { reset_hint_request_id: u64 },
     /// User-initiated via `/status`; the `request_id` correlates with the
     /// status card that should be updated when the fetch completes.
@@ -242,7 +261,7 @@ pub(crate) enum RateLimitRefreshOrigin {
     ResetConsume { request_id: u64 },
     /// Refresh backend recovery after an inference limit error.
     Recovery,
-    /// Background account usage read, scheduled more frequently near exhaustion.
+    /// Poll the active source, starting on attachment for providers with a usage endpoint.
     Periodic,
 }
 
@@ -290,14 +309,17 @@ pub(crate) enum SavedSideChatData {
     LatestPrompts(std::collections::HashMap<ThreadId, String>),
 }
 
+pub(crate) type OverviewThreads =
+    std::collections::HashMap<ThreadId, Option<(Thread, bool, Option<String>)>>;
+
 #[derive(Debug)]
 pub(crate) struct AgentsOverviewThreadRefresh {
     pub(crate) cleared_unread: Vec<ThreadId>,
-    pub(crate) threads: std::collections::HashMap<ThreadId, Option<(Thread, bool, Option<String>)>>,
+    pub(crate) threads: OverviewThreads,
     pub(crate) last_messages: std::collections::HashMap<ThreadId, String>,
     pub(crate) recent_seed_complete: bool,
     pub(crate) discovery: Option<crate::app::agents_overview_discovery::AgentsOverviewDiscovery>,
-    pub(crate) pinned_thread_ids: Option<Option<Vec<ThreadId>>>,
+    pub(crate) pinned_thread_ids: Option<crate::app::agents_overview_pins::OverviewPins>,
 }
 
 #[derive(Debug, Default)]
@@ -305,6 +327,13 @@ pub(crate) struct AgentPickerThreadRefresh {
     pub(crate) threads: Vec<Thread>,
     pub(crate) archived_threads:
         std::collections::HashMap<ThreadId, crate::multi_agents::AgentMetadata>,
+}
+
+/// A queued Cloud switch can only close the dock that requested it.
+#[derive(Debug, Clone)]
+pub(crate) struct CloudTaskFocus {
+    pub(crate) target: crate::resume_picker::SessionTarget,
+    pub(crate) close_dock_id: Option<Uuid>,
 }
 
 pub(crate) struct OriginRequestHandle(pub(crate) codex_app_server_client::AppServerRequestHandle);
@@ -318,6 +347,8 @@ impl std::fmt::Debug for OriginRequestHandle {
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, IntoStaticStr)]
 pub(crate) enum AppEvent {
+    /// The local operating system is entering sleep.
+    SystemSleep,
     ThreadViewEvent {
         view_id: crate::backend_id::ThreadViewId,
         event: Box<AppEvent>,
@@ -360,6 +391,10 @@ pub(crate) enum AppEvent {
     CloseMisalignmentReview,
     /// Open the live command center for recent and locally retained root sessions.
     OpenAgentsOverview,
+    /// Carry the opening motion so a held key cannot act on the highlighted task.
+    OpenAgentsOverviewFromKey(crate::key_hint::KeyBinding),
+    /// Suppress held navigation while the modal hands focus back to a task.
+    GuardAgentsTaskKey(crate::key_hint::KeyBinding),
     ShowMoreAgentsOverview,
     SearchAgentsOverview(Uuid, usize),
     AgentsOverviewSearchPage {
@@ -417,18 +452,26 @@ pub(crate) enum AppEvent {
         thread_id: ThreadId,
         name: String,
     },
-    /// Move a task into or out of the shared pinned section.
+    ThreadNameSaved {
+        key: crate::backend_id::ThreadKey,
+        saved: crate::reactive::edits::Saved,
+    },
+    /// Change the pin in the store advertised for the selected task.
     ToggleAgentsOverviewPin {
         thread_id: ThreadId,
         pinned: bool,
+        target: crate::app::agents_overview_pins::PinTarget,
     },
-    /// Finish moving a task into or out of the shared pinned section.
+    /// Apply only pin changes the owning backend or device confirmed.
     AgentsOverviewPinToggled {
         backend_id: BackendId,
         request_id: Uuid,
         thread_id: ThreadId,
         pinned: bool,
-        result: Result<(), String>,
+        result: Result<
+            crate::app::agents_overview_pins::PinTarget,
+            crate::app::agents_overview_pins::PinError,
+        >,
     },
     /// Generate an editable title suggestion for the active rename prompt.
     SuggestThreadName {
@@ -478,10 +521,11 @@ pub(crate) enum AppEvent {
     /// Open the agent picker for switching active threads.
     OpenAgentPicker,
     /// Discover saved subagents on the owning backend after attaching a primary thread.
-    DiscoverSidebarAgents(ThreadId),
+    DiscoverSidebarAgents(crate::backend_id::ThreadKey),
+    ReplayAgentApprovals(crate::backend_id::ThreadKey),
     /// Merge a completed root-scoped agent-picker refresh without blocking terminal input.
     AgentPickerThreadsLoaded {
-        primary_thread_id: ThreadId,
+        root: crate::backend_id::ThreadKey,
         request_id: Uuid,
         result: Result<AgentPickerThreadRefresh, String>,
     },
@@ -556,6 +600,7 @@ pub(crate) enum AppEvent {
         parent: ThreadId,
         tab: uuid::Uuid,
         request: uuid::Uuid,
+        local_file: Option<crate::sidebar_file::LocalFile>,
         result: color_eyre::Result<crate::sidebar_image::DocumentContent>,
     },
     SidebarFilesLoaded {
@@ -817,6 +862,12 @@ pub(crate) enum AppEvent {
     /// Release input and drawing after the destination snapshot's queued history edits.
     ThreadReplayFinished(ThreadId),
 
+    /// A restored passive agent needs its transcript before focus returns to the parent.
+    FocusParentAfterAgentReplay {
+        parent: ThreadId,
+        agent: ThreadId,
+    },
+
     /// Deliver the original pointer press after the target conversation's replay finishes.
     SidePanePressAfterReplay {
         peer: ThreadId,
@@ -935,6 +986,10 @@ pub(crate) enum AppEvent {
     /// Reattach an externally unarchived thread only while it remains displayed and unarchived.
     ResumeUnarchivedThread(ThreadId),
 
+    /// Focus a Command Center conversation while its Cloud subscription prepares.
+    FocusCloudTask(CloudTaskFocus),
+    RetryCloudTask(crate::backend_id::ThreadKey),
+
     /// Attach a conversation through the registered backend that owns it.
     ResumeBackendSession(crate::resume_picker::SessionTarget),
 
@@ -943,11 +998,17 @@ pub(crate) enum AppEvent {
     /// Show the loss warning for the displayed side chat before archiving.
     RequestSideArchive(ThreadId),
     /// Archive the confirmed side chat, provided it is still displayed.
-    ArchiveSideThread(ThreadId),
+    ArchiveSideThread {
+        thread_id: ThreadId,
+        key: crate::key_hint::KeyBinding,
+    },
+    /// Resolve temporary navigation protection once the archive knows the primary's ancestry.
+    ArchivePrimaryChecked(ThreadKey, bool),
     ArchiveFinished {
         backend_id: crate::backend_id::BackendId,
         thread_id: ThreadId,
         result: Result<(), String>,
+        overview: Option<OverviewRemoval>,
     },
 
     /// Permanently delete the current active main thread and return to the command center.
@@ -968,6 +1029,12 @@ pub(crate) enum AppEvent {
         thread_id: ThreadId,
         nth_user_message: usize,
     },
+
+    /// Start another bounded attempt to reconnect to the current app server.
+    RetryReconnect,
+
+    /// Ask for confirmation before exiting from the timeout picker.
+    ExitFromReconnect,
 
     /// Request to exit the application.
     ///
@@ -1068,7 +1135,8 @@ pub(crate) enum AppEvent {
         request_id: u64,
         origin: RateLimitRefreshOrigin,
         hard_stop_generation: u64,
-        result: Result<GetAccountRateLimitsResponse, String>,
+        source: RateLimitSource,
+        result: Result<GetAccountRateLimitsResponse, RateLimitReadError>,
     },
 
     /// Open the authenticated account analytics dashboard.
@@ -1259,6 +1327,16 @@ pub(crate) enum AppEvent {
         generation: ConnectorScopeGeneration,
     },
 
+    /// Check the current chat's plugin setting before exposing cached actions.
+    CheckPlugins {
+        thread_id: ThreadId,
+        request_id: uuid::Uuid,
+    },
+    PluginsChecked {
+        request_id: uuid::Uuid,
+        enabled: Result<bool, String>,
+    },
+
     /// Fetch plugin marketplace state for the provided working directory.
     FetchPluginsList {
         cwd: PathBuf,
@@ -1443,6 +1521,7 @@ pub(crate) enum AppEvent {
     /// Refresh plugin mention bindings from the current config.
     RefreshPluginMentions,
     RefreshCloudPluginPicker,
+    RefreshCloudSkillPicker,
 
     /// Result of refreshing plugin mention bindings.
     PluginMentionsLoaded {
@@ -1476,6 +1555,16 @@ pub(crate) enum AppEvent {
         thread_id: Option<ThreadId>,
     },
 
+    /// Load names only for the originating composer popup, without transcript output.
+    FetchMcpServerNames {
+        request_id: Uuid,
+        environment_id: Option<String>,
+    },
+    McpServerNamesLoaded {
+        request_id: Uuid,
+        names: Option<Vec<String>>,
+    },
+
     StartMcpLogin {
         name: String,
         environment_id: Option<String>,
@@ -1502,6 +1591,13 @@ pub(crate) enum AppEvent {
     SkillsListLoaded {
         cwd: PathUri,
         result: Result<SkillsListResponse, String>,
+    },
+
+    /// Skill inventory for the native Cloud account.
+    CloudAccountSkillsLoaded {
+        backend: crate::backend_id::BackendId,
+        request_id: Uuid,
+        result: Result<Option<Vec<codex_core_plugins::remote::AccountSkill>>, String>,
     },
 
     /// Result of the skills refresh issued while replaying a docked conversation.
@@ -1544,6 +1640,11 @@ pub(crate) enum AppEvent {
         control: VoiceControl,
     },
     RealtimeConversationStateChanged,
+    ResetRemovedVoice(ThreadKey, ThreadId, tokio::sync::oneshot::Sender<bool>),
+    RealtimeSleepStopTimeout {
+        thread_id: ThreadId,
+        attempt_id: u64,
+    },
     RealtimeSessionLockStopped {
         thread_id: ThreadId,
     },
@@ -1580,6 +1681,14 @@ pub(crate) enum AppEvent {
         inline_visualization_context: Option<InlineVisualizationContext>,
         scrollback_reflow: ConsolidationScrollbackReflow,
         deferred_history_cell: Option<Box<dyn HistoryCell>>,
+    },
+
+    /// Remove a superseded Cloud fragment, preserving its slot for a late completion.
+    DiscardCloudFragment {
+        item: (String, String),
+        before_item: Option<String>,
+        /// Only the active stream can have unconsolidated cells.
+        emitted_cells: Option<usize>,
     },
 
     /// Update a message already committed before a tool started with its completed text.
@@ -1644,6 +1753,19 @@ pub(crate) enum AppEvent {
         thread_id: ThreadId,
         attempt_id: u64,
         result: color_eyre::Result<crate::realtime_call::CreatedCall>,
+    },
+
+    /// Cloud accepted or rejected the sideband attachment for this voice attempt.
+    CloudRealtimeAttached {
+        thread_id: ThreadId,
+        attempt_id: u64,
+        result: color_eyre::Result<()>,
+    },
+
+    CloudRealtimeStopFailed {
+        thread_id: ThreadId,
+        attempt_id: u64,
+        error: color_eyre::Report,
     },
 
     /// Result of establishing the WebRTC connection for an active voice attempt.
@@ -1746,6 +1868,11 @@ pub(crate) enum AppEvent {
     PersistDaybreakSelection {
         thread_id: ThreadId,
         enabled: bool,
+    },
+    /// Switch models and enable Daybreak for this thread without resending the refused request.
+    SwitchToDaybreakModel {
+        thread_id: ThreadId,
+        model: String,
     },
     /// Disable Daybreak after explicit account-scoped metadata excludes it for the selected model.
     DisableUnavailableDaybreak {
@@ -2013,7 +2140,7 @@ pub(crate) enum AppEvent {
     /// Open the feedback note entry overlay after the user selects a category.
     OpenFeedbackNote {
         category: FeedbackCategory,
-        include_logs: bool,
+        consent: FeedbackConsent,
     },
 
     /// Open the attachment consent popup for feedback after selecting a category.
@@ -2026,9 +2153,12 @@ pub(crate) enum AppEvent {
         category: FeedbackCategory,
         reason: Option<String>,
         turn_id: Option<String>,
-        include_logs: bool,
+        consent: FeedbackConsent,
         destination: FeedbackDestination,
     },
+
+    /// A Cloud receipt or error can outlive the editor that requested it.
+    CloudFeedbackReady(crate::backend_id::ThreadKey, Box<dyn HistoryCell>),
 
     /// Delivery result for the thread that requested feedback.
     FeedbackSubmitted {
@@ -2169,6 +2299,8 @@ pub(crate) enum AppEvent {
         action: String,
     },
 
+    YearRecap(crate::chatwidget::year_recap::Action),
+
     /// Generate a recap for the displayed idle thread at the user's request.
     GenerateRecap {
         thread_id: ThreadId,
@@ -2255,6 +2387,13 @@ pub(crate) enum FeedbackDestination {
     LocalZip,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum FeedbackConsent {
+    NoteOnly,
+    SessionLogs,
+    CloudHistory(ThreadId),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum FeedbackReceipt {
     Uploaded { thread_id: String },
@@ -2272,4 +2411,13 @@ pub(crate) enum SideStartMode {
 pub(crate) enum SideChatRemoval {
     CloseTab,
     Archive,
+}
+
+/// Server-side lifecycle outcome for a Command Center action.
+#[derive(Debug, Clone)]
+pub(crate) struct OverviewRemoval {
+    pub(crate) action: AgentsOverviewAction,
+    pub(crate) removes_subtree: bool,
+    pub(crate) attempted: bool,
+    pub(crate) detached: Option<ThreadId>,
 }
