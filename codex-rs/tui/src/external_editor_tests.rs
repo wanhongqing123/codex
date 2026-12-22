@@ -61,7 +61,8 @@ fn editor_directory_is_inside_isolated_codex_home() {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         std::os::unix::fs::symlink("x".repeat(256), paths.cwd.join(".agents")).unwrap();
-        assert!(editor_directory(&[&paths.codex_home], &policy, &paths.cwd).is_err());
+        // Exercise the same Codex home after introducing the invalid symlink.
+        assert!(editor_directory(&paths.codex_home, &policy, &paths.cwd).is_err());
     }
 }
 
