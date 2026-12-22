@@ -176,6 +176,10 @@ impl MaichatModel {
                     "features.default_mode_request_user_input".to_owned(),
                     Value::Boolean(true),
                 ),
+                // Queue user steering for the next sampling step. A follow-up
+                // must not preempt streamed output or an in-flight tool.
+                // An explicit interrupt still uses the turn cancellation path.
+                ("features.instant_interrupt".to_owned(), Value::Boolean(false)),
                 ("features.apps".to_owned(), Value::Boolean(false)),
                 (
                     "features.codex_apps_mcp_2026_07_28".to_owned(),

@@ -131,7 +131,7 @@ fn host_model_metadata_overrides_existing_codex_defaults() -> anyhow::Result<()>
                 let workspace = TempDir::new()?;
                 std::fs::write(
                     home.path().join("config.toml"),
-                    "model_reasoning_effort=\"low\"\nmodel_context_window=4096\n",
+                    "model_reasoning_effort=\"low\"\nmodel_context_window=4096\n[features]\ninstant_interrupt=true\n",
                 )?;
                 let selected: MaichatModel = serde_json::from_value(serde_json::json!({
                     "id":"owned-model","base_url":"http://127.0.0.1:9/v1","wire_api":"responses",
@@ -147,6 +147,7 @@ fn host_model_metadata_overrides_existing_codex_defaults() -> anyhow::Result<()>
                 assert!(config.sqlite.logs_db_path().starts_with(home.path()));
                 assert_eq!(config.model_reasoning_effort, Some(ReasoningEffort::Low));
                 assert_eq!(config.model_context_window, Some(4096));
+                assert!(!config.features.enabled(codex_features::Feature::InstantInterrupt));
                 selected.apply_model_settings(&mut config);
                 assert_eq!(config.model_reasoning_effort, Some(ReasoningEffort::High));
                 assert_eq!(config.model_context_window, Some(1048576));
