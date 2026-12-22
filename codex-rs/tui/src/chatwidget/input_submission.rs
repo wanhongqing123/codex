@@ -212,7 +212,7 @@ impl ChatWidget {
             user_message.clone(),
             &UserMessageHistoryRecord::UserMessageText,
         );
-        let (accepted, _) = self.submit_user_message_with_history_and_shell_escape_policy(
+        let (accepted, submission) = self.submit_user_message_with_history_and_shell_escape_policy(
             user_message,
             history_record,
             ShellEscapePolicy::Disallow,
@@ -233,8 +233,19 @@ impl ChatWidget {
             if self.remote_im_pending_user_message_echoes.len() >= MAX_PENDING_REMOTE_IM_ECHOES {
                 self.remote_im_pending_user_message_echoes.pop_front();
             }
+            // Multiple IM messages can have identical text and commit out of order.
+            let client_id = match submission {
+                Some(AppCommand::UserTurn {
+                    client_user_message_id,
+                    ..
+                }) => Some(client_user_message_id),
+                _ => None,
+            };
             self.remote_im_pending_user_message_echoes
-                .push_back(committed_echo);
+                .push_back(PendingRemoteImEcho {
+                    client_id,
+                    display: committed_echo,
+                });
         }
         accepted
             .then_some(())

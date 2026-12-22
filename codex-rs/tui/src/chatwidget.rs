@@ -551,6 +551,14 @@ struct RemoteImTurnRoute {
 }
 
 #[derive(Clone, Debug)]
+struct PendingRemoteImEcho {
+    // A queued prompt may not have a submission ID yet. Older servers may also
+    // omit the ID on commit, so keep the original wire display for that case.
+    client_id: Option<String>,
+    display: UserMessageDisplay,
+}
+
+#[derive(Clone, Debug)]
 struct PendingRemoteImReply {
     committed_echo: UserMessageDisplay,
     reply_id: String,
@@ -695,7 +703,7 @@ pub(crate) struct ChatWidget {
     adaptive_chunking: AdaptiveChunkingPolicy,
     // Stream lifecycle controller
     stream_controller: Option<StreamController>,
-    remote_im_pending_user_message_echoes: VecDeque<UserMessageDisplay>,
+    remote_im_pending_user_message_echoes: VecDeque<PendingRemoteImEcho>,
     remote_im_pending_replies: VecDeque<PendingRemoteImReply>,
     remote_im_forwarding_active: bool,
     remote_im_active_reply_id: Option<String>,
@@ -1564,13 +1572,18 @@ impl ChatWidget {
             }
         }
 
-        if let Some(index) = self
+        // A prompt rendered before TurnStarted may subsequently be admitted as
+        // a steer. Suppress its duplicate history cell, but let the same receipt
+        // acknowledge the steer and refresh the preview below.
+        let im_echo = self
             .remote_im_pending_user_message_echoes
             .iter()
-            .position(|pending| pending == &display)
-        {
+            .position(|pending| match (client_id, pending.client_id.as_deref()) {
+                (Some(id), Some(submitted)) => id == submitted,
+                _ => pending.display == display,
+            });
+        if let Some(index) = im_echo {
             self.remote_im_pending_user_message_echoes.remove(index);
-            return;
         }
 
         // Servers may omit media from receipts, so prefer the submission identity.
@@ -1590,7 +1603,8 @@ impl ChatWidget {
         };
         let already_rendered = client_id
             .is_some_and(|id| self.transcript.optimistic_cloud_prompts.remove(id))
-            || already_rendered;
+            || already_rendered
+            || im_echo.is_some();
         if let Some(pending) = matching.and_then(|index| steers.remove(index)) {
             if steers.is_empty()
                 && self.turn_lifecycle.steer_hint == SteerHint::Pending

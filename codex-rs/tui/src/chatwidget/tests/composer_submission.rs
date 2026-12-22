@@ -1285,6 +1285,70 @@ async fn remote_im_submission_does_not_render_committed_model_prompt_echo() {
     assert_eq!(rendered_user_messages, vec![display_text.to_string()]);
 }
 
+// The bridge can admit multiple inputs before the first TurnStarted is rendered.
+// Each is already visible, but the server may steer the later ones into that turn.
+#[tokio::test]
+async fn remote_im_optimistic_steer_acknowledges_only_its_own_echo() {
+    use crate::app_server_session::user_message_submission::UserMessageAdmission;
+
+    let (mut chat, mut events, mut ops) = make_chatwidget_manual(None).await;
+    chat.thread_id = Some(ThreadId::new());
+    let mut receipts = Vec::new();
+    for index in 0..2 {
+        chat.submit_user_message_from_remote_im(
+            "same wire prompt".into(),
+            format!("visible message {index}"),
+            Vec::new(),
+            /*remote_im_input*/ false,
+            /*preserve_remote_im_route*/ true,
+            None,
+            None,
+        )
+        .unwrap();
+        let op = next_submit_op(&mut ops);
+        let Op::UserTurn {
+            client_user_message_id,
+            items,
+            ..
+        } = &op
+        else {
+            unreachable!()
+        };
+        chat.user_message_admitted(
+            UserMessageAdmission::Steered("turn-1".into()),
+            &op,
+            client_user_message_id,
+        );
+        receipts.push((client_user_message_id.clone(), items.clone()));
+    }
+    assert_eq!(chat.input_queue.pending_steers.len(), 2);
+    let initial = lines_to_single_string(&drain_insert_history(&mut events).concat());
+    assert!(initial.contains("visible message 0"));
+    assert!(initial.contains("visible message 1"));
+    assert!(!initial.contains("same wire prompt"));
+
+    // Completing the second identical message first must leave the first pending.
+    for (id, items) in receipts.iter().rev() {
+        chat.on_committed_user_message(items, Some(id), /*from_replay*/ false, "turn-1");
+        let pending = &chat.input_queue.pending_steers;
+        if id == &receipts[1].0 {
+            assert_eq!(pending.len(), 1);
+            assert_eq!(pending[0].client_id, receipts[0].0);
+            assert_eq!(
+                chat.remote_im_pending_user_message_echoes[0]
+                    .client_id
+                    .as_deref(),
+                Some(receipts[0].0.as_str())
+            );
+        } else {
+            assert!(pending.is_empty());
+        }
+    }
+    assert!(chat.remote_im_pending_user_message_echoes.is_empty());
+    assert!(drain_insert_history(&mut events).is_empty());
+    assert_no_submit_op(&mut ops);
+}
+
 #[tokio::test]
 async fn handoff_image_survives_model_rejection_and_submission_failure() {
     let (mut source, _events, mut source_ops) =
