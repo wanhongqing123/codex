@@ -49,6 +49,14 @@ just test
 # time and `target/` disk usage by compiling additional feature combinations.
 ```
 
+### Native libraries and iOS test app
+
+For the macOS/iOS/Android C ABI build probe and the signed iOS device test app,
+see [原生库构建与 iOS 真机测试](native-library-build.md) and
+[iOS 测试 App 代码说明](ios-native-test-app.md). These cover the pinned Rust
+toolchain, target SDKs, local embedded test settings, signing, deployment, and
+the distinction between a successful native build and a successful model turn.
+
 ## Tracing / verbose logging
 
 Codex is written in Rust, so it honors the `RUST_LOG` environment variable to configure its logging behavior.

@@ -1,9 +1,0 @@
----
-source: tui/src/dot/dot_tests.rs
-expression: "rows.join(\"\\n\")"
----
-dot │ First
-
-dot │ Second
-
-dot › Third

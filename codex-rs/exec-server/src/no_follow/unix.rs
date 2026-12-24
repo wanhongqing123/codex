@@ -1,5 +1,6 @@
 use crate::FileMetadata;
 use rustix::fs::AtFlags;
+use rustix::fs::FileType;
 use rustix::fs::Mode;
 use rustix::fs::OFlags;
 use rustix::fs::Stat;
@@ -320,16 +321,19 @@ fn file_metadata_linux(metadata: Statx) -> io::Result<FileMetadata> {
 }
 
 fn file_metadata(metadata: Stat, created_at_ms: i64) -> io::Result<FileMetadata> {
-    let kind = metadata.st_mode & libc::S_IFMT;
-    if kind == libc::S_IFLNK {
+    // rustix normalizes raw mode widths, including Android ARM32 where Stat
+    // retains a 32-bit mode but libc's mode constants are 16-bit. Keep the
+    // original no-follow classification without platform-specific casts.
+    let kind = FileType::from_raw_mode(metadata.st_mode);
+    if kind == FileType::Symlink {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "path contains a symbolic link",
         ));
     }
     Ok(FileMetadata {
-        is_directory: kind == libc::S_IFDIR,
-        is_file: kind == libc::S_IFREG,
+        is_directory: kind == FileType::Directory,
+        is_file: kind == FileType::RegularFile,
         is_symlink: false,
         size: u64::try_from(metadata.st_size).unwrap_or(0),
         created_at_ms,
@@ -413,14 +417,14 @@ pub(super) async fn remove(path: PathBuf, recursive: bool, force: bool) -> io::R
             Err(error) if force && error == rustix::io::Errno::NOENT => return Ok(()),
             Err(error) => return Err(io::Error::from(error)),
         };
-        let kind = metadata.st_mode & libc::S_IFMT;
-        if kind == libc::S_IFLNK {
+        let kind = FileType::from_raw_mode(metadata.st_mode);
+        if kind == FileType::Symlink {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "path contains a symbolic link",
             ));
         }
-        let flags = if kind == libc::S_IFDIR {
+        let flags = if kind == FileType::Directory {
             AtFlags::REMOVEDIR
         } else {
             AtFlags::empty()

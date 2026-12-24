@@ -41,6 +41,16 @@ use crate::outbound_proxy::AuthRouteConfig;
 pub static USER_AGENT_SUFFIX: LazyLock<Mutex<Option<String>>> = LazyLock::new(|| Mutex::new(None));
 pub const DEFAULT_ORIGINATOR: &str = "codex_cli_rs";
 pub const CODEX_INTERNAL_ORIGINATOR_OVERRIDE_ENV_VAR: &str = "CODEX_INTERNAL_ORIGINATOR_OVERRIDE";
+/// Product-level originator used when an embedding client wants to identify as its own agent
+/// instead of the default Codex originator. Thread-level originators still win for threads that
+/// explicitly declare their own name.
+pub const CODEX_ORIGINATOR_ENV_VAR: &str = "CODEX_ORIGINATOR";
+/// Product-level User-Agent string. When set, it replaces the generated
+/// `<originator>/<version> (<os>; <arch>)` string for every Codex HTTP client.
+pub const CODEX_USER_AGENT_ENV_VAR: &str = "CODEX_USER_AGENT";
+/// Product-level switch for the Codex-specific negotiation headers (`x-codex-*`) and the
+/// `client_metadata["x-codex-turn-metadata"]` payload. Set to `0`/`false`/`no`/`off` to omit them.
+pub const CODEX_SEND_CODEX_HEADERS_ENV_VAR: &str = "CODEX_SEND_CODEX_HEADERS";
 pub use codex_model_provider_info::RESIDENCY_HEADER_NAME;
 pub use codex_model_provider_info::ResidencyRequirement;
 pub use codex_model_provider_info::read_managed_residency_requirement as read_default_client_residency_requirement;
@@ -61,9 +71,18 @@ pub enum SetOriginatorError {
     AlreadyInitialized,
 }
 
+/// Reads an environment variable, ignoring unset, empty, and whitespace-only values.
+fn non_empty_env_var(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
 fn get_originator_value(provided: Option<String>) -> Originator {
     let value = std::env::var(CODEX_INTERNAL_ORIGINATOR_OVERRIDE_ENV_VAR)
         .ok()
+        .or_else(|| non_empty_env_var(CODEX_ORIGINATOR_ENV_VAR))
         .or(provided)
         .unwrap_or(DEFAULT_ORIGINATOR.to_string());
 
@@ -149,7 +168,49 @@ pub fn is_first_party_chat_originator(originator_value: &str) -> bool {
     originator_value == "codex_atlas" || originator_value == "codex_chatgpt_desktop"
 }
 
+static CODEX_HEADERS_ENABLED: LazyLock<RwLock<Option<bool>>> = LazyLock::new(|| RwLock::new(None));
+
+/// Overrides whether Codex-specific negotiation headers are attached to provider requests.
+///
+/// Embedding clients that speak a plain Responses API can disable them process-wide. The
+/// environment variable [`CODEX_SEND_CODEX_HEADERS_ENV_VAR`] provides the same switch; an explicit
+/// call to this function takes precedence over the environment.
+pub fn set_codex_headers_enabled(enabled: bool) {
+    if let Ok(mut guard) = CODEX_HEADERS_ENABLED.write() {
+        *guard = Some(enabled);
+    }
+}
+
+/// Returns whether Codex-specific negotiation headers should be sent.
+///
+/// Defaults to `true` so existing Codex clients keep their current wire behavior.
+pub fn codex_headers_enabled() -> bool {
+    if let Ok(guard) = CODEX_HEADERS_ENABLED.read()
+        && let Some(enabled) = *guard
+    {
+        return enabled;
+    }
+    parse_enabled_flag(std::env::var(CODEX_SEND_CODEX_HEADERS_ENV_VAR).ok().as_deref())
+}
+
+fn parse_enabled_flag(value: Option<&str>) -> bool {
+    match value.map(str::trim) {
+        None | Some("") => true,
+        Some(raw) => !matches!(
+            raw.to_ascii_lowercase().as_str(),
+            "0" | "false" | "no" | "off"
+        ),
+    }
+}
+
 pub fn get_codex_user_agent() -> String {
+    // A product-level User-Agent replaces the generated Codex one entirely so an embedded agent
+    // can report its own identity without inheriting the `codex_cli_rs` prefix.
+    if let Some(candidate) = non_empty_env_var(CODEX_USER_AGENT_ENV_VAR) {
+        let fallback = format!("{}/{}", originator().value, env!("CARGO_PKG_VERSION"));
+        return sanitize_user_agent(candidate, &fallback);
+    }
+
     // OS discovery can spawn subprocesses on Linux. Reuse it across requests,
     // while continuing to read the mutable originator and suffix below.
     static OS_INFO: LazyLock<os_info::Info> = LazyLock::new(os_info::get);

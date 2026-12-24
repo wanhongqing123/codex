@@ -81,7 +81,7 @@ use codex_login::AuthManager;
 use codex_login::CodexAuth;
 use codex_login::RefreshTokenError;
 use codex_login::UnauthorizedRecovery;
-use codex_login::default_client::add_originator_header;
+use codex_login::default_client::{add_originator_header, codex_headers_enabled};
 use codex_otel::SessionTelemetry;
 use codex_otel::WEBSOCKET_CONTINUATION_COUNT_METRIC;
 use codex_otel::current_span_w3c_trace_context;
@@ -1155,15 +1155,19 @@ impl ModelClient {
     fn build_subagent_headers(&self) -> ApiHeaderMap {
         let mut extra_headers = ApiHeaderMap::new();
         add_originator_header(&mut extra_headers, self.state.originator.as_str());
-        if let Some(subagent) = subagent_header_value(&self.state.session_source)
+        let codex_headers = codex_headers_enabled();
+        if codex_headers
+            && let Some(subagent) = subagent_header_value(&self.state.session_source)
             && let Ok(val) = HeaderValue::from_str(&subagent)
         {
             extra_headers.insert(X_OPENAI_SUBAGENT_HEADER, val);
         }
-        if matches!(
-            self.state.session_source,
-            SessionSource::Internal(InternalSessionSource::MemoryConsolidation)
-        ) {
+        if codex_headers
+            && matches!(
+                self.state.session_source,
+                SessionSource::Internal(InternalSessionSource::MemoryConsolidation)
+            )
+        {
             extra_headers.insert(
                 X_OPENAI_MEMGEN_REQUEST_HEADER,
                 HeaderValue::from_static("true"),
@@ -1643,7 +1647,12 @@ impl ModelClient {
         let mut headers = self.build_websocket_headers(responses_metadata).await;
         headers.extend(responses_headers.clone());
         if auth_context.auth_header_attached {
-            add_responses_installation_id(&mut headers, &api_provider, responses_metadata);
+            add_responses_installation_id(
+                &mut headers,
+                &api_provider,
+                responses_metadata,
+                codex_headers_enabled(),
+            );
         }
         inject_span_w3c_trace_headers(&tracing::Span::current(), &mut headers);
         if let Some(affinity) = parent_routing_affinity {
@@ -1673,7 +1682,7 @@ impl ModelClient {
         let result = match tokio::time::timeout(
             websocket_connect_timeout,
             ApiWebSocketResponsesClient::new(
-                with_default_stream_exclusions(api_provider),
+                with_default_stream_exclusions(api_provider, codex_headers_enabled()),
                 api_auth,
             )
             .connect(
@@ -1749,6 +1758,7 @@ impl ModelClient {
             self.state.beta_features_header.as_deref(),
             self.usage_attribution_policy,
             /*turn_state*/ None,
+            codex_headers_enabled(),
         );
         add_originator_header(&mut headers, self.state.originator.as_str());
         if let Ok(header_value) = HeaderValue::from_str(&responses_metadata.thread_id) {
@@ -1759,7 +1769,9 @@ impl ModelClient {
             Some(responses_metadata.thread_id.to_string()),
         ));
         headers.extend(self.build_responses_compatibility_headers(responses_metadata));
-        if let Some(routing_hint) = &responses_metadata.routing_hint {
+        if codex_headers_enabled()
+            && let Some(routing_hint) = &responses_metadata.routing_hint
+        {
             headers.insert(X_CODEX_ROUTING_HINT_HEADER, routing_hint.clone());
         }
         if let Some(header_value) = self.generate_attestation_header_for().await {
@@ -1832,6 +1844,7 @@ impl<'a> ResponsesHttpExecutor<'a> {
                     self.client.state.beta_features_header.as_deref(),
                     self.client.usage_attribution_policy,
                     Some(turn_state),
+                    codex_headers_enabled(),
                 );
                 add_originator_header(&mut headers, self.client.state.originator.as_str());
                 headers.extend(
@@ -1841,7 +1854,11 @@ impl<'a> ResponsesHttpExecutor<'a> {
                 if let Some(header_value) = self.client.generate_attestation_header_for().await {
                     headers.insert(X_OAI_ATTESTATION_HEADER, header_value);
                 }
-                add_responses_lite_header(&mut headers, use_responses_lite);
+                add_responses_lite_header(
+                    &mut headers,
+                    use_responses_lite,
+                    codex_headers_enabled(),
+                );
                 headers
             },
             compression,
@@ -2245,12 +2262,14 @@ impl ResponsesHttpExecutor<'_> {
             if is_guardian_reviewer(&responses_headers) {
                 request.service_tier = None;
             }
-            if let Some(header_value) = self.client.build_routing_hint_header(
-                client_setup.auth.as_ref(),
-                &responses_headers,
-                &request.model,
-                request.service_tier.as_deref(),
-            ) {
+            if codex_headers_enabled()
+                && let Some(header_value) = self.client.build_routing_hint_header(
+                    client_setup.auth.as_ref(),
+                    &responses_headers,
+                    &request.model,
+                    request.service_tier.as_deref(),
+                )
+            {
                 options
                     .extra_headers
                     .insert(X_CODEX_ROUTING_HINT_HEADER, header_value);
@@ -2276,6 +2295,7 @@ impl ResponsesHttpExecutor<'_> {
                     &mut options.extra_headers,
                     &client_setup.api_provider,
                     responses_metadata,
+                    codex_headers_enabled(),
                 );
             }
             let thread_id = self.client.state.thread_id.to_string();
@@ -2319,7 +2339,7 @@ impl ResponsesHttpExecutor<'_> {
             }
             let client = ApiResponsesClient::new(
                 transport,
-                with_default_stream_exclusions(client_setup.api_provider),
+                with_default_stream_exclusions(client_setup.api_provider, codex_headers_enabled()),
                 client_setup.api_auth,
             )
             .with_telemetry(Some(request_telemetry), Some(sse_telemetry));
@@ -2585,7 +2605,9 @@ impl ModelClientSession {
                 include_internal,
                 model_info.use_responses_lite,
             );
-            if let Some(turn_state) = self.turn_state.get() {
+            if codex_headers_enabled()
+                && let Some(turn_state) = self.turn_state.get()
+            {
                 client_metadata.insert(X_CODEX_TURN_STATE_HEADER.to_string(), turn_state.clone());
             }
             let (continuation, mode, reason, previous_item_type, current_item_type) =
@@ -3065,7 +3087,11 @@ fn add_responses_installation_id(
     headers: &mut ApiHeaderMap,
     provider: &ApiProvider,
     metadata: &CodexResponsesMetadata,
+    codex_headers: bool,
 ) {
+    if !codex_headers {
+        return;
+    }
     let destination = provider.url_for_path(RESPONSES_PATH);
     let trusted = url::Url::parse(&destination).is_ok_and(|mut url| {
         if url.scheme() == "wss" {
@@ -3093,8 +3119,12 @@ fn build_responses_headers(
     beta_features_header: Option<&str>,
     usage_attribution_policy: UsageAttributionPolicy,
     turn_state: Option<&Arc<OnceLock<String>>>,
+    codex_headers: bool,
 ) -> ApiHeaderMap {
     let mut headers = ApiHeaderMap::new();
+    if !codex_headers {
+        return headers;
+    }
     let exclusions = match usage_attribution_policy {
         UsageAttributionPolicy::Exclude => "tools,usage.attribution",
         UsageAttributionPolicy::Retain => "tools",
@@ -3116,7 +3146,10 @@ fn build_responses_headers(
 }
 
 /// Apply Responses stream defaults after resolving provider headers so explicit exclusions win.
-fn with_default_stream_exclusions(mut provider: ApiProvider) -> ApiProvider {
+fn with_default_stream_exclusions(mut provider: ApiProvider, codex_headers: bool) -> ApiProvider {
+    if !codex_headers {
+        return provider;
+    }
     // Text and custom tool input deltas don't need sequence numbers.
     // Reasoning replay only needs the ciphertext on the finished item.
     // Negotiate separately so older servers still recognize x-codex-exclude.
@@ -3129,8 +3162,12 @@ fn with_default_stream_exclusions(mut provider: ApiProvider) -> ApiProvider {
     provider
 }
 
-fn add_responses_lite_header(headers: &mut ApiHeaderMap, use_responses_lite: bool) {
-    if use_responses_lite {
+fn add_responses_lite_header(
+    headers: &mut ApiHeaderMap,
+    use_responses_lite: bool,
+    codex_headers: bool,
+) {
+    if use_responses_lite && codex_headers {
         headers.insert(
             X_OPENAI_INTERNAL_CODEX_RESPONSES_LITE_HEADER,
             HeaderValue::from_static("true"),

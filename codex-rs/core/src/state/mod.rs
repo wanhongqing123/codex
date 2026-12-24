@@ -11,6 +11,7 @@ pub(crate) use service::SessionServices;
 pub(crate) use session::ReasoningEffortPin;
 pub(crate) use session::SessionState;
 pub(crate) use turn::ActiveTurn;
+pub(crate) use turn::ApprovalReplyKind;
 pub(crate) use turn::MailboxDeliveryPhase;
 pub(crate) use turn::PendingApproval;
 pub(crate) use turn::RunningTask;

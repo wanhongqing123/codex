@@ -1,0 +1,125 @@
+[package]
+name = "oai-statsig-rust-client"
+version = "0.1.1"
+edition = "2024"
+description = "OAI Statsig client SDK for feature gates, dynamic configs, and experiments in Rust applications."
+license = "Apache-2.0"
+readme = "README.md"
+exclude = [
+    "/tests/**",
+    "/benches/**",
+    "/src/**/__tests__/**",
+    "/src/events/event_logging/*_SPEC.md",
+    "/.github/**",
+    "/.githooks/**",
+    "/AGENTS.md",
+    "/TODO.md",
+]
+
+[features]
+default = ["reqwest", "compression-gzip"]
+reqwest = ["dep:reqwest"]
+compression-brotli = ["dep:brotli", "reqwest?/brotli"]
+compression-gzip = ["dep:flate2", "reqwest?/gzip"]
+compression-zstd = ["dep:zstd", "reqwest?/zstd"]
+
+[dependencies]
+ahash = { version = "0.8", features = ["serde"] }
+arc-swap = "1"
+brotli = { version = "8", optional = true }
+bytes = "1"
+dashmap = "6"
+flate2 = { version = "1", default-features = false, features = [
+    "rust_backend",
+], optional = true }
+http = "1"
+reqwest = { version = "0.13", optional = true, default-features = false, features = [
+    "http2",
+    "json",
+    "rustls",
+] }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+serde_with = "3"
+thiserror = "2"
+tokio = { version = "1", features = [
+    "io-util",
+    "macros",
+    "net",
+    "rt",
+    "sync",
+    "time",
+] }
+tracing = "0.1"
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+zstd = { version = "0.13", optional = true }
+
+[dev-dependencies]
+assert-json-diff = "2"
+criterion = "0.8"
+futures-executor = "0.3"
+h2 = "0.4"
+rusty-fork = "0.3.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+trybuild = "1"
+
+[lib]
+name = "statsig_client"
+bench = false
+
+[[bench]]
+name = "check_gate"
+harness = false
+
+[[bench]]
+name = "client_initialize"
+harness = false
+
+[[bench]]
+name = "client_lifecycle"
+harness = false
+
+[[bench]]
+name = "client_state"
+harness = false
+
+[[bench]]
+name = "log_event"
+harness = false
+
+[[bench]]
+name = "manual_exposure"
+harness = false
+
+[[bench]]
+name = "name_forms"
+harness = false
+
+[[bench]]
+name = "parameter_store"
+harness = false
+
+[[bench]]
+name = "snapshot_accessors"
+harness = false
+
+[[bench]]
+name = "top_level_check_gate"
+harness = false
+
+[[bench]]
+name = "top_level_get_feature_gate"
+harness = false
+
+[[bench]]
+name = "top_level_get_dynamic_config"
+harness = false
+
+[[bench]]
+name = "top_level_get_experiment"
+harness = false
+
+[[bench]]
+name = "top_level_get_layer"
+harness = false

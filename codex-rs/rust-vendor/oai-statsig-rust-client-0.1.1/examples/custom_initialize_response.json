@@ -1,0 +1,23 @@
+{
+  "has_updates": true,
+  "hash_used": "none",
+  "time": 1700000000000,
+  "feature_gates": {
+    "custom_demo_gate": {
+      "value": true,
+      "rule_id": "custom-gate-rule",
+      "id_type": "userID"
+    }
+  },
+  "dynamic_configs": {
+    "custom_demo_config": {
+      "value": {
+        "welcome_message": "served by the mock custom adapter",
+        "max_items": 3
+      },
+      "rule_id": "custom-config-rule",
+      "id_type": "stableID"
+    }
+  },
+  "layer_configs": {}
+}

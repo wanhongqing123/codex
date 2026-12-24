@@ -276,6 +276,40 @@ async fn workspace_routed_http_rejects_redirects_without_a_routing_header(
     }
 }
 
+#[test]
+fn codex_negotiation_headers_can_be_disabled() {
+    let headers = super::build_responses_headers(
+        Some("beta-a"),
+        super::UsageAttributionPolicy::Exclude,
+        /*turn_state*/ None,
+        /*codex_headers*/ false,
+    );
+    assert!(headers.is_empty(), "unexpected headers: {headers:?}");
+
+    let headers = super::build_responses_headers(
+        Some("beta-a"),
+        super::UsageAttributionPolicy::Exclude,
+        /*turn_state*/ None,
+        /*codex_headers*/ true,
+    );
+    assert_eq!(
+        headers.get("x-codex-exclude").and_then(|v| v.to_str().ok()),
+        Some("tools,usage.attribution")
+    );
+    assert_eq!(
+        headers
+            .get("x-codex-beta-features")
+            .and_then(|v| v.to_str().ok()),
+        Some("beta-a")
+    );
+
+    let mut lite = http::HeaderMap::new();
+    super::add_responses_lite_header(&mut lite, /*use_responses_lite*/ true, false);
+    assert!(lite.is_empty());
+    super::add_responses_lite_header(&mut lite, /*use_responses_lite*/ true, true);
+    assert_eq!(lite.len(), 1);
+}
+
 #[derive(Debug)]
 enum SetupRefresh {
     Command(PathBuf),

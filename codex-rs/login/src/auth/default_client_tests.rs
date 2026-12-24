@@ -1,3 +1,4 @@
+use super::parse_enabled_flag;
 use super::sanitize_user_agent;
 use super::*;
 use core_test_support::skip_if_no_network;
@@ -413,3 +414,16 @@ async fn signed_reject_routes_preserve_invalid_ca_errors() {
         );
     }
 }
+#[test]
+fn codex_headers_flag_defaults_to_enabled() {
+    assert!(parse_enabled_flag(None));
+    assert!(parse_enabled_flag(Some("")));
+    assert!(parse_enabled_flag(Some("  ")));
+    assert!(parse_enabled_flag(Some("1")));
+    assert!(parse_enabled_flag(Some("true")));
+    assert!(!parse_enabled_flag(Some("0")));
+    assert!(!parse_enabled_flag(Some("FALSE")));
+    assert!(!parse_enabled_flag(Some(" no ")));
+    assert!(!parse_enabled_flag(Some("Off")));
+}
+

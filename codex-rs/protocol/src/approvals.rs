@@ -282,6 +282,11 @@ pub enum ExecApprovalKind {
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, TS)]
 pub struct ExecApprovalRequestEvent {
+    /// Local identity of this original live callback; serialized history cannot reply.
+    #[serde(skip)]
+    #[schemars(skip)]
+    #[ts(skip)]
+    pub reply_id: Option<uuid::Uuid>,
     #[serde(skip)]
     #[schemars(skip)]
     #[ts(skip)]
@@ -502,6 +507,11 @@ pub enum ElicitationAction {
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, TS)]
 pub struct ApplyPatchApprovalRequestEvent {
+    /// Local identity of this original live callback; serialized history cannot reply.
+    #[serde(skip)]
+    #[schemars(skip)]
+    #[ts(skip)]
+    pub reply_id: Option<uuid::Uuid>,
     /// Responses API call id for the associated patch apply call, if available.
     pub call_id: String,
     /// Turn ID that this patch belongs to.
