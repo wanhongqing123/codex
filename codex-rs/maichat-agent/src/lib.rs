@@ -7,6 +7,7 @@
 
 mod approvals;
 pub mod credentials;
+mod goals;
 pub mod history;
 pub mod host_model;
 mod host_tools;

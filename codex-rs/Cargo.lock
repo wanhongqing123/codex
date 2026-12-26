@@ -3048,6 +3048,7 @@ dependencies = [
  "codex-models-manager",
  "codex-protocol",
  "codex-sandboxing",
+ "codex-state",
  "codex-thread-store",
  "codex-utils-absolute-path",
  "codex-utils-path-uri",

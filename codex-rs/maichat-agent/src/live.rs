@@ -78,6 +78,9 @@ impl LiveProjection {
                 json!({"type":"AgentMessage", "id":item.id,
                        "content":[{"type":"Text", "text":text}], "moderation":item.moderation})
             }
+            TurnItem::FileChange(item) => {
+                json!({"type":"FileChange", "id":item.id, "status":item.status})
+            }
             TurnItem::CommandExecution(item) => {
                 json!({"type":"CommandExecution", "id":item.id, "status":item.status, "source":item.source})
             }

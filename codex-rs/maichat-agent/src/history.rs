@@ -88,6 +88,9 @@ fn project_item(source: StoredThreadItem) -> anyhow::Result<Option<HistoryItem>>
             "content":[{"type":"Text", "text":raw["text"]}],
             "moderation":raw["moderation"]
         }),
+        Some("fileChange") => json!({
+            "type":"FileChange", "id":source.item_id, "status":raw["status"]
+        }),
         Some("commandExecution") => json!({
             "type":"CommandExecution", "id":source.item_id,
             "status":raw["status"], "source":raw["source"]

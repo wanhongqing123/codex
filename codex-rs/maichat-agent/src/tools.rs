@@ -60,6 +60,12 @@ pub(crate) fn project(
     // Keep this projection out of history and out of local plain-text reads.
     let input;
     let value = match (raw["type"].as_str(), field) {
+        // File patches use the same bounded, revision-bound field reader.
+        // Ordinary history carries only the tool identity and completion state.
+        (Some("fileChange"), ToolField::Input) => raw.get("changes"),
+        (Some("fileChange"), ToolField::Error) => raw.get("stderr"),
+        (Some("fileChange"), ToolField::Output) => raw.get("stdout"),
+        (Some("fileChange"), ToolField::WorkingDirectory) => None,
         (Some("commandExecution"), ToolField::Input) if structured => {
             input = serde_json::json!({"cmd":raw["command"], "workdir":raw["cwd"]});
             Some(&input)
@@ -132,6 +138,18 @@ pub(crate) fn project(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn file_change_is_read_only_as_a_bounded_field() {
+        let mut item = row();
+        item.item_json = serde_json::to_vec(&serde_json::json!({
+            "id":"owned-tool", "type":"fileChange",
+            "changes":[{"path":"owned.cpp","kind":{"type":"update"},"diff":"@@ -1 +1 @@\n-a\n+b"}]
+        })).unwrap();
+        let page = project("owned", item, ToolField::Input, None, 4096, false).unwrap();
+        assert!(page.text.contains("owned.cpp"));
+        assert!(page.next_cursor.is_none());
+    }
+
     fn row() -> StoredThreadItem {
         StoredThreadItem {
             turn_id: "owned-turn".into(),

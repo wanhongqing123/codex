@@ -132,6 +132,30 @@ requires_openai_auth = false
     let started = wait(&receiver, "session_started");
     let thread = started["thread_id"].as_str().unwrap();
     assert_eq!(started["request_id"], "owned-start");
+    // Goal edits live in Core and must not cause an implicit provider turn.
+    for (argument, status) in [
+        ("review owned fixture", "active"),
+        ("status", "active"),
+        ("pause", "paused"),
+        ("resume", "active"),
+        ("clear", ""),
+        ("", ""),
+    ] {
+        assert_eq!(
+            dispatch(serde_json::json!({"command":"session_control","thread_id":thread,
+                "request_id":"owned-goal","action":"goal","argument":argument})),
+            OK
+        );
+        let result = wait(&receiver, "session_control");
+        let goal = &result["payload"]["goal"];
+        if status.is_empty() {
+            assert!(goal.is_null());
+        } else {
+            assert_eq!(goal["status"], status);
+            assert_eq!(goal["objective"], "review owned fixture");
+        }
+    }
+
     assert_eq!(
         dispatch(
             serde_json::json!({"command":"interrupt","request_id":"owned-interrupt","thread_id":thread})

@@ -140,6 +140,8 @@ enum Command {
     SessionControl {
         request_id: String,
         thread_id: String,
+        #[serde(default)]
+        argument: String,
         action: String,
     },
     ToolField {
@@ -1158,6 +1160,7 @@ async fn run(
             Command::SessionControl {
                 request_id,
                 thread_id,
+                argument,
                 action,
             } => {
                 use codex_protocol::config_types::ModeKind;
@@ -1168,6 +1171,13 @@ async fn run(
                 };
                 let thread = &session.commands.thread;
                 let busy = thread.has_active_turn().await;
+                if action == "goal" {
+                    match crate::goals::control(thread, session.commands.thread_id(), &argument).await {
+                        Ok(value) => callback.send("session_control", &request_id, &thread_id, value),
+                        Err(_) => callback.send("error", &request_id, &thread_id, "goal_unavailable"),
+                    }
+                    continue;
+                }
                 if busy && action != "status" {
                     callback.send("error", &request_id, &thread_id, "thread_busy");
                     continue;
